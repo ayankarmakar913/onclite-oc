@@ -49,6 +49,7 @@ jobs:
             https://gitlab.com/simonpunk/susfs4ksu.git susfs4ksu
           ( cd kernel && curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/v0.9.5/kernel/setup.sh" | bash -s v0.9.5 )
           cp susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch kernel/KernelSU/
+          sed -i 's|#define DEVPTS_DOMAIN "u:object_r:ksu_file:s0"|#define DEVPTS_DOMAIN "u:object_r:devpts:s0"|' kernel/KernelSU/10_enable_susfs_for_ksu.patch
           ( cd kernel/KernelSU && patch -p1 --forward < 10_enable_susfs_for_ksu.patch )
           cp -r susfs4ksu/kernel_patches/fs/* kernel/fs/
           cp -r susfs4ksu/kernel_patches/include/linux/* kernel/include/linux/
