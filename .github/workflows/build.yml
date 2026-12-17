@@ -37,11 +37,11 @@ jobs:
             zip unzip python3 device-tree-compiler \
             binutils-aarch64-linux-gnu gcc-arm-linux-gnueabi
 
-      - name: Clone LineageOS 21 kernel
+      - name: Clone LineageOS 24 kernel
         run: |
           git clone --depth 1 --single-branch \
-            -b lineage-21 \
-            https://github.com/LineageOS/android_kernel_xiaomi_onclite.git kernel
+            -b lineage-24.0 \
+            https://codeberg.org/hadad/android_kernel_xiaomi_onclite.git kernel
 
       - name: Apply overclock patches
         run: python3 apply_oc.py kernel --level "${{ inputs.level }}"
