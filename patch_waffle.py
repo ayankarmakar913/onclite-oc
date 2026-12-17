@@ -370,6 +370,24 @@ def fix_netprio_cgroup(root: Path) -> None:
             print(f"[ok] replaced css->cgroup->id with css->id in {rel}")
 
 
+def fix_overlayfs_and_irq_work(root: Path) -> None:
+    """Fix 4-arg vfs_getattr in overlayfs/inode.c and missing irq_work.h in cpufreq_interactive.c."""
+    ovl = root / "fs/overlayfs/inode.c"
+    ovl_text = ovl.read_text(encoding="utf-8")
+    old_call = "\t\terr = vfs_getattr(&realpath, stat);\n"
+    new_call = "\t\terr = vfs_getattr(&realpath, stat, request_mask, flags);\n"
+    if old_call in ovl_text:
+        ovl.write_text(ovl_text.replace(old_call, new_call, 1), encoding="utf-8")
+        print("[ok] fixed 4-arg vfs_getattr in fs/overlayfs/inode.c")
+
+    patch_once(
+        root / "drivers/cpufreq/cpufreq_interactive.c",
+        "<linux/irq_work.h>",
+        "#include <linux/hrtimer.h>\n",
+        "#include <linux/hrtimer.h>\n#include <linux/irq_work.h>\n",
+    )
+
+
 def apply_droidspaces_cgroup_patch(root: Path) -> None:
     patch_once(
         root / "kernel/cgroup/cgroup.c",
@@ -535,6 +553,7 @@ def main() -> int:
     disable_ksu_kprobes(root / "KernelSU" / "kernel")
     apply_ksu_manual_hooks(root)
     fix_netprio_cgroup(root)
+    fix_overlayfs_and_irq_work(root)
     apply_droidspaces_cgroup_patch(root)
     update_defconfig(root, args.localversion)
     return 0
