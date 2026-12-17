@@ -57,7 +57,7 @@ jobs:
           ( cd kernel && patch -p1 --fuzz=3 --no-backup-if-mismatch < 50_add_susfs_in_kernel-4.9.patch || true )
 
       - name: Apply KSU manual hooks, DroidSpaces & defconfig
-        run: python3 patch_waffle.py kernel --localversion "-Waffle-OC"
+        run: python3 patch_waffle.py kernel --localversion="-Waffle-OC"
 
       - name: Apply overclock patches
         run: python3 apply_oc.py kernel --level "${{ inputs.level }}"
