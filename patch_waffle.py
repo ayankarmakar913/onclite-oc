@@ -152,6 +152,14 @@ def disable_ksu_kprobes(ksu_dir: Path) -> None:
 
 
 def apply_ksu_manual_hooks(root: Path) -> None:
+    # Fix 3-arg security_add_hooks backport in waffle_kernel
+    patch_once(
+        root / "drivers/kernelsu/core_hook.c",
+        'ARRAY_SIZE(ksu_hooks), "ksu"',
+        "security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks));",
+        'security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks), "ksu");',
+    )
+
     # 1. fs/exec.c
     patch_once(
         root / "fs/exec.c",
