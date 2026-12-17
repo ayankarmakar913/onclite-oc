@@ -360,6 +360,16 @@ def apply_ksu_manual_hooks(root: Path) -> None:
     )
 
 
+def fix_netprio_cgroup(root: Path) -> None:
+    """Fix incomplete cgroup->id removal in netprio_cgroup when CGROUP_NET_PRIO=y."""
+    for rel in ("include/net/netprio_cgroup.h", "net/core/netprio_cgroup.c"):
+        p = root / rel
+        text = p.read_text(encoding="utf-8")
+        if "css->cgroup->id" in text:
+            p.write_text(text.replace("css->cgroup->id", "css->id"), encoding="utf-8")
+            print(f"[ok] replaced css->cgroup->id with css->id in {rel}")
+
+
 def apply_droidspaces_cgroup_patch(root: Path) -> None:
     patch_once(
         root / "kernel/cgroup/cgroup.c",
@@ -524,6 +534,7 @@ def main() -> int:
     apply_susfs_reject_fixes(root)
     disable_ksu_kprobes(root / "KernelSU" / "kernel")
     apply_ksu_manual_hooks(root)
+    fix_netprio_cgroup(root)
     apply_droidspaces_cgroup_patch(root)
     update_defconfig(root, args.localversion)
     return 0
