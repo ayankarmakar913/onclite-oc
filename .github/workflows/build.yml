@@ -37,11 +37,26 @@ jobs:
             zip unzip python3 device-tree-compiler \
             binutils-aarch64-linux-gnu gcc-arm-linux-gnueabi
 
-      - name: Clone LineageOS 24 kernel
+      - name: Clone Waffle kernel (sixteen-qpr2)
         run: |
           git clone --depth 1 --single-branch \
-            -b lineage-24.0 \
-            https://codeberg.org/hadad/android_kernel_xiaomi_onclite.git kernel
+            -b sixteen-qpr2 \
+            https://github.com/aosp-onclite/waffle_kernel_xiaomi_onclite.git kernel
+
+      - name: Integrate KernelSU v0.9.5 + SUSFS v1.5.5
+        run: |
+          git clone --depth 1 --single-branch -b kernel-4.9 \
+            https://gitlab.com/simonpunk/susfs4ksu.git susfs4ksu
+          ( cd kernel && curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/v0.9.5/kernel/setup.sh" | bash -s v0.9.5 )
+          cp susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch kernel/KernelSU/
+          ( cd kernel/KernelSU && patch -p1 --forward < 10_enable_susfs_for_ksu.patch )
+          cp -r susfs4ksu/kernel_patches/fs/* kernel/fs/
+          cp -r susfs4ksu/kernel_patches/include/linux/* kernel/include/linux/
+          cp susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.9.patch kernel/
+          ( cd kernel && patch -p1 --fuzz=3 --no-backup-if-mismatch < 50_add_susfs_in_kernel-4.9.patch )
+
+      - name: Apply KSU manual hooks, DroidSpaces & defconfig
+        run: python3 patch_waffle.py kernel --localversion "-Waffle-OC"
 
       - name: Apply overclock patches
         run: python3 apply_oc.py kernel --level "${{ inputs.level }}"
@@ -73,8 +88,8 @@ jobs:
           git clone --depth 1 https://github.com/osm0sis/AnyKernel3.git ak3
           cp anykernel.sh ak3/anykernel.sh
           cp kernel/out/arch/arm64/boot/Image.gz-dtb ak3/Image.gz-dtb
-          ( cd ak3 && zip -r9 "../onclite-oc-${{ inputs.level }}.zip" . -x ".git/*" "README.md" "*.zip" )
-          ls -lh "onclite-oc-${{ inputs.level }}.zip"
+          ( cd ak3 && zip -r9 "../waffle-oc-${{ inputs.level }}.zip" . -x ".git/*" "README.md" "*.zip" )
+          ls -lh "waffle-oc-${{ inputs.level }}.zip"
 
       - name: Fetch stock boot image
         if: inputs.boot_url != ''
@@ -94,8 +109,8 @@ jobs:
       - name: Upload AnyKernel3 zip
         uses: actions/upload-artifact@v4
         with:
-          name: onclite-oc-${{ inputs.level }}-zip
-          path: onclite-oc-${{ inputs.level }}.zip
+          name: waffle-oc-${{ inputs.level }}-zip
+          path: waffle-oc-${{ inputs.level }}.zip
           if-no-files-found: error
 
       - name: Upload boot image

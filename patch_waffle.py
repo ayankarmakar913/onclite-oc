@@ -1,0 +1,418 @@
+#!/usr/bin/env python3
+"""
+Apply KernelSU (v0.9.5 manual hooks), SUSFS non-kprobe setup, DroidSpaces
+(non-GKI 4.9) patches/defconfig, and custom localversion to waffle_kernel.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+from pathlib import Path
+
+
+def patch_once(path: Path, marker: str, target: str, replacement: str) -> None:
+    text = path.read_text(encoding="utf-8")
+    if marker in text:
+        print(f"[skip] {path.name}: already contains {marker}")
+        return
+    if target not in text:
+        raise RuntimeError(f"anchor not found in {path}: {target!r}")
+    path.write_text(text.replace(target, replacement, 1), encoding="utf-8")
+    print(f"[ok] patched {path}")
+
+
+def disable_ksu_kprobes(ksu_dir: Path) -> None:
+    """Follow susfs4ksu README: disable CONFIG_KPROBES hooks inside KernelSU."""
+    pattern = re.compile(r"^(\s*)#ifdef\s+CONFIG_KPROBES\b", re.M)
+    count = 0
+    for p in ksu_dir.rglob("*"):
+        if p.suffix not in (".c", ".h"):
+            continue
+        text = p.read_text(encoding="utf-8", errors="ignore")
+        new_text, n = pattern.subn(r"\1#if defined(CONFIG_KPROBES) && 0", text)
+        if n:
+            p.write_text(new_text, encoding="utf-8")
+            count += n
+    print(f"[ok] disabled CONFIG_KPROBES in KernelSU ({count} occurrences)")
+
+
+def apply_ksu_manual_hooks(root: Path) -> None:
+    # 1. fs/exec.c
+    patch_once(
+        root / "fs/exec.c",
+        "ksu_handle_execveat_ksud",
+        (
+            "static int do_execveat_common(int fd, struct filename *filename,\n"
+            "\t\t\t      struct user_arg_ptr argv,\n"
+            "\t\t\t      struct user_arg_ptr envp,\n"
+            "\t\t\t      int flags)\n"
+            "{\n"
+            "\treturn __do_execve_file(fd, filename, argv, envp, flags, NULL);\n"
+            "}"
+        ),
+        (
+            "#ifdef CONFIG_KSU\n"
+            "extern bool ksu_execveat_hook __read_mostly;\n"
+            "extern int ksu_handle_execveat_ksud(int *fd, struct filename **filename_ptr,\n"
+            "\t\t\t\t    void *argv, void *envp, int *flags);\n"
+            "extern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,\n"
+            "\t\t\t\t\tvoid *argv, void *envp, int *flags);\n"
+            "#endif\n"
+            "static int do_execveat_common(int fd, struct filename *filename,\n"
+            "\t\t\t      struct user_arg_ptr argv,\n"
+            "\t\t\t      struct user_arg_ptr envp,\n"
+            "\t\t\t      int flags)\n"
+            "{\n"
+            "#ifdef CONFIG_KSU\n"
+            "\tif (unlikely(ksu_execveat_hook))\n"
+            "\t\tksu_handle_execveat_ksud(&fd, &filename, &argv, &envp, &flags);\n"
+            "\telse\n"
+            "\t\tksu_handle_execveat_sucompat(&fd, &filename, &argv, &envp, &flags);\n"
+            "#endif\n"
+            "\treturn __do_execve_file(fd, filename, argv, envp, flags, NULL);\n"
+            "}"
+        ),
+    )
+
+    # 2. fs/open.c
+    patch_once(
+        root / "fs/open.c",
+        "ksu_handle_faccessat",
+        (
+            "SYSCALL_DEFINE3(faccessat, int, dfd, const char __user *, filename, int, mode)\n"
+            "{\n"
+            "\tconst struct cred *old_cred;\n"
+            "\tstruct cred *override_cred;\n"
+            "\tstruct path path;\n"
+            "\tstruct inode *inode;\n"
+            "\tstruct vfsmount *mnt;\n"
+            "\tint res;\n"
+            "\tunsigned int lookup_flags = LOOKUP_FOLLOW;"
+        ),
+        (
+            "#ifdef CONFIG_KSU\n"
+            "extern int ksu_handle_faccessat(int *dfd, const char __user **filename_user,\n"
+            "\t\t\t\tint *mode, int *flags);\n"
+            "#endif\n"
+            "SYSCALL_DEFINE3(faccessat, int, dfd, const char __user *, filename, int, mode)\n"
+            "{\n"
+            "\tconst struct cred *old_cred;\n"
+            "\tstruct cred *override_cred;\n"
+            "\tstruct path path;\n"
+            "\tstruct inode *inode;\n"
+            "\tstruct vfsmount *mnt;\n"
+            "\tint res;\n"
+            "\tunsigned int lookup_flags = LOOKUP_FOLLOW;\n"
+            "#ifdef CONFIG_KSU\n"
+            "\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n"
+            "#endif"
+        ),
+    )
+
+    # 3. fs/read_write.c
+    patch_once(
+        root / "fs/read_write.c",
+        "ksu_handle_vfs_read",
+        (
+            "ssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)\n"
+            "{\n"
+            "\tssize_t ret;"
+        ),
+        (
+            "#ifdef CONFIG_KSU\n"
+            "extern bool ksu_vfs_read_hook __read_mostly;\n"
+            "extern int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr,\n"
+            "\t\t\t       size_t *count_ptr, loff_t **pos);\n"
+            "#endif\n"
+            "ssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)\n"
+            "{\n"
+            "\tssize_t ret;\n"
+            "#ifdef CONFIG_KSU\n"
+            "\tif (unlikely(ksu_vfs_read_hook))\n"
+            "\t\tksu_handle_vfs_read(&file, &buf, &count, &pos);\n"
+            "#endif"
+        ),
+    )
+
+    # 4. fs/stat.c (64-bit newfstatat and 32-bit compat fstatat64)
+    patch_once(
+        root / "fs/stat.c",
+        "ksu_handle_stat",
+        (
+            "SYSCALL_DEFINE4(newfstatat, int, dfd, const char __user *, filename,\n"
+            "\t\tstruct stat __user *, statbuf, int, flag)\n"
+            "{\n"
+            "\tstruct kstat stat;\n"
+            "\tint error;\n"
+            "\n"
+            "\terror = vfs_fstatat(dfd, filename, &stat, flag);"
+        ),
+        (
+            "#ifdef CONFIG_KSU\n"
+            "extern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n"
+            "#endif\n"
+            "SYSCALL_DEFINE4(newfstatat, int, dfd, const char __user *, filename,\n"
+            "\t\tstruct stat __user *, statbuf, int, flag)\n"
+            "{\n"
+            "\tstruct kstat stat;\n"
+            "\tint error;\n"
+            "\n"
+            "#ifdef CONFIG_KSU\n"
+            "\tksu_handle_stat(&dfd, &filename, &flag);\n"
+            "#endif\n"
+            "\terror = vfs_fstatat(dfd, filename, &stat, flag);"
+        ),
+    )
+    patch_once(
+        root / "fs/stat.c",
+        "/* ksu_fstatat64_hook */",
+        (
+            "SYSCALL_DEFINE4(fstatat64, int, dfd, const char __user *, filename,\n"
+            "\t\tstruct stat64 __user *, statbuf, int, flag)\n"
+            "{\n"
+            "\tstruct kstat stat;\n"
+            "\tint error;\n"
+            "\n"
+            "\terror = vfs_fstatat(dfd, filename, &stat, flag);"
+        ),
+        (
+            "SYSCALL_DEFINE4(fstatat64, int, dfd, const char __user *, filename,\n"
+            "\t\tstruct stat64 __user *, statbuf, int, flag)\n"
+            "{\n"
+            "\tstruct kstat stat;\n"
+            "\tint error;\n"
+            "\n"
+            "#ifdef CONFIG_KSU /* ksu_fstatat64_hook */\n"
+            "\tksu_handle_stat(&dfd, &filename, &flag);\n"
+            "#endif\n"
+            "\terror = vfs_fstatat(dfd, filename, &stat, flag);"
+        ),
+    )
+
+    # 5. drivers/input/input.c (Safe Mode volume-down hook)
+    patch_once(
+        root / "drivers/input/input.c",
+        "ksu_handle_input_handle_event",
+        (
+            "static void input_handle_event(struct input_dev *dev,\n"
+            "\t\t\t       unsigned int type, unsigned int code, int value)\n"
+            "{\n"
+            "\tint disposition = input_get_disposition(dev, type, code, &value);"
+        ),
+        (
+            "#ifdef CONFIG_KSU\n"
+            "extern bool ksu_input_hook __read_mostly;\n"
+            "extern int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code,\n"
+            "\t\t\t\t\t int *value);\n"
+            "#endif\n"
+            "static void input_handle_event(struct input_dev *dev,\n"
+            "\t\t\t       unsigned int type, unsigned int code, int value)\n"
+            "{\n"
+            "\tint disposition = input_get_disposition(dev, type, code, &value);\n"
+            "#ifdef CONFIG_KSU\n"
+            "\tif (unlikely(ksu_input_hook))\n"
+            "\t\tksu_handle_input_handle_event(&type, &code, &value);\n"
+            "#endif"
+        ),
+    )
+
+    # 6. fs/devpts/inode.c
+    patch_once(
+        root / "fs/devpts/inode.c",
+        "ksu_handle_devpts",
+        (
+            "void *devpts_get_priv(struct dentry *dentry)\n"
+            "{\n"
+            "\tif (dentry->d_sb->s_magic != DEVPTS_SUPER_MAGIC)\n"
+            "\t\treturn NULL;\n"
+            "\treturn dentry->d_fsdata;\n"
+            "}"
+        ),
+        (
+            "#ifdef CONFIG_KSU\n"
+            "extern int ksu_handle_devpts(struct inode *inode);\n"
+            "#endif\n"
+            "void *devpts_get_priv(struct dentry *dentry)\n"
+            "{\n"
+            "\tif (dentry->d_sb->s_magic != DEVPTS_SUPER_MAGIC)\n"
+            "\t\treturn NULL;\n"
+            "#ifdef CONFIG_KSU\n"
+            "\tksu_handle_devpts(dentry->d_inode);\n"
+            "#endif\n"
+            "\treturn dentry->d_fsdata;\n"
+            "}"
+        ),
+    )
+
+
+def apply_droidspaces_cgroup_patch(root: Path) -> None:
+    patch_once(
+        root / "kernel/cgroup/cgroup.c",
+        "CGRP_ROOT_NOPREFIX",
+        (
+            "\t\tspin_lock_irq(&cgroup_file_kn_lock);\n"
+            "\t\tcfile->kn = kn;\n"
+            "\t\tspin_unlock_irq(&cgroup_file_kn_lock);\n"
+            "\t}\n"
+            "\n"
+            "\treturn 0;"
+        ),
+        (
+            "\t\tspin_lock_irq(&cgroup_file_kn_lock);\n"
+            "\t\tcfile->kn = kn;\n"
+            "\t\tspin_unlock_irq(&cgroup_file_kn_lock);\n"
+            "\t}\n"
+            "\n"
+            "\tif (cft->ss && (cgrp->root->flags & CGRP_ROOT_NOPREFIX) && !(cft->flags & CFTYPE_NO_PREFIX)) {\n"
+            "\t\tsnprintf(name, CGROUP_FILE_NAME_MAX, \"%s.%s\", cft->ss->name, cft->name);\n"
+            "\t\tkernfs_create_link(cgrp->kn, name, kn);\n"
+            "\t}\n"
+            "\n"
+            "\treturn 0;"
+        ),
+    )
+
+
+def update_defconfig(root: Path, localversion: str) -> None:
+    cfg_path = root / "arch/arm64/configs/onc-perf_defconfig"
+    lines = cfg_path.read_text(encoding="utf-8").splitlines()
+
+    updates: dict[str, str | None] = {
+        # Custom kernel name
+        "CONFIG_LOCALVERSION": f'"{localversion}"',
+        # Disable kprobes for manual KSU + SafeMode accuracy
+        "CONFIG_KPROBES": None,
+        "CONFIG_KPROBE_EVENT": None,
+        # KernelSU + SUSFS v1.5.5
+        "CONFIG_KSU": "y",
+        "CONFIG_KSU_DEBUG": None,
+        "CONFIG_KSU_SUSFS": "y",
+        "CONFIG_KSU_SUSFS_HAS_MAGIC_MOUNT": "y",
+        "CONFIG_KSU_SUSFS_SUS_PATH": "y",
+        "CONFIG_KSU_SUSFS_SUS_MOUNT": "y",
+        "CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT": "y",
+        "CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT": "y",
+        "CONFIG_KSU_SUSFS_SUS_KSTAT": "y",
+        "CONFIG_KSU_SUSFS_SUS_OVERLAYFS": "y",
+        "CONFIG_KSU_SUSFS_TRY_UMOUNT": "y",
+        "CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT": "y",
+        "CONFIG_KSU_SUSFS_SPOOF_UNAME": "y",
+        "CONFIG_KSU_SUSFS_ENABLE_LOG": "y",
+        "CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS": "y",
+        "CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG": "y",
+        "CONFIG_KSU_SUSFS_OPEN_REDIRECT": "y",
+        # DroidSpaces (non-GKI 4.9)
+        "CONFIG_ANDROID_PARANOID_NETWORK": None,
+        "CONFIG_SYSCTL": "y",
+        "CONFIG_SYSVIPC": "y",
+        "CONFIG_POSIX_MQUEUE": "y",
+        "CONFIG_NAMESPACES": "y",
+        "CONFIG_PID_NS": "y",
+        "CONFIG_UTS_NS": "y",
+        "CONFIG_IPC_NS": "y",
+        "CONFIG_USER_NS": "y",
+        "CONFIG_NET_NS": "y",
+        "CONFIG_SECCOMP": "y",
+        "CONFIG_SECCOMP_FILTER": "y",
+        "CONFIG_CGROUPS": "y",
+        "CONFIG_CGROUP_DEVICE": "y",
+        "CONFIG_CGROUP_SCHED": "y",
+        "CONFIG_FAIR_GROUP_SCHED": "y",
+        "CONFIG_CGROUP_FREEZER": "y",
+        "CONFIG_CGROUP_NET_PRIO": "y",
+        "CONFIG_MEMCG": "y",
+        "CONFIG_MEMCG_SWAP": "y",
+        "CONFIG_CFS_BANDWIDTH": "y",
+        "CONFIG_CGROUP_PIDS": "y",
+        "CONFIG_CPUSETS": "y",
+        "CONFIG_CGROUP_CPUACCT": "y",
+        "CONFIG_DEVTMPFS": "y",
+        "CONFIG_OVERLAY_FS": "y",
+        "CONFIG_TMPFS_POSIX_ACL": "y",
+        "CONFIG_TMPFS_XATTR": "y",
+        "CONFIG_FW_LOADER": "y",
+        "CONFIG_FW_LOADER_USER_HELPER": "y",
+        "CONFIG_FW_LOADER_COMPRESS": "y",
+        "CONFIG_VETH": "y",
+        "CONFIG_BRIDGE": "y",
+        "CONFIG_NETFILTER": "y",
+        "CONFIG_BRIDGE_NETFILTER": "y",
+        "CONFIG_NETFILTER_ADVANCED": "y",
+        "CONFIG_NF_CONNTRACK": "y",
+        "CONFIG_IP_NF_IPTABLES": "y",
+        "CONFIG_IP_NF_FILTER": "y",
+        "CONFIG_NF_NAT": "y",
+        "CONFIG_NF_TABLES": "y",
+        "CONFIG_IP_NF_TARGET_MASQUERADE": "y",
+        "CONFIG_NETFILTER_XT_TARGET_MASQUERADE": "y",
+        "CONFIG_NETFILTER_XT_TARGET_TCPMSS": "y",
+        "CONFIG_NETFILTER_XT_MATCH_ADDRTYPE": "y",
+        "CONFIG_NF_CONNTRACK_NETLINK": "y",
+        "CONFIG_NF_NAT_REDIRECT": "y",
+        "CONFIG_IP_ADVANCED_ROUTER": "y",
+        "CONFIG_IP_MULTIPLE_TABLES": "y",
+        "CONFIG_NF_CONNTRACK_IPV4": "y",
+        "CONFIG_NF_NAT_IPV4": "y",
+        "CONFIG_IP_NF_NAT": "y",
+        "CONFIG_IPV6": "y",
+        "CONFIG_IPV6_MULTIPLE_TABLES": "y",
+        "CONFIG_IP6_NF_IPTABLES": "y",
+        "CONFIG_IP6_NF_FILTER": "y",
+        "CONFIG_IP6_NF_MANGLE": "y",
+        "CONFIG_IP6_NF_NAT": "y",
+        "CONFIG_IP6_NF_TARGET_MASQUERADE": "y",
+        "CONFIG_NF_CONNTRACK_IPV6": "y",
+        "CONFIG_NF_NAT_IPV6": "y",
+        "CONFIG_MACVLAN": "y",
+        # UFW / Fail2Ban extras
+        "CONFIG_IP_NF_TARGET_REJECT": "y",
+        "CONFIG_IP6_NF_TARGET_REJECT": "y",
+        "CONFIG_NETFILTER_XT_MATCH_RECENT": "y",
+        "CONFIG_IP_SET": "y",
+        "CONFIG_IP_SET_HASH_IP": "y",
+        "CONFIG_IP_SET_HASH_NET": "y",
+        "CONFIG_NETFILTER_XT_SET": "y",
+    }
+
+    seen: set[str] = set()
+    new_lines: list[str] = []
+    for line in lines:
+        m_set = re.match(r"^(CONFIG_[A-Za-z0-9_]+)=", line)
+        m_unset = re.match(r"^# (CONFIG_[A-Za-z0-9_]+) is not set$", line)
+        key = m_set.group(1) if m_set else (m_unset.group(1) if m_unset else None)
+        if key and key in updates:
+            seen.add(key)
+            val = updates[key]
+            new_lines.append(f"{key}={val}" if val is not None else f"# {key} is not set")
+        else:
+            new_lines.append(line)
+
+    missing = [k for k in updates if k not in seen]
+    if missing:
+        new_lines.append("")
+        new_lines.append("# Custom KSU + SUSFS + DroidSpaces options")
+        for k in missing:
+            val = updates[k]
+            new_lines.append(f"{k}={val}" if val is not None else f"# {k} is not set")
+
+    cfg_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+    print(f"[ok] updated {cfg_path} ({len(updates)} options configured)")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("kernel_dir")
+    parser.add_argument("--localversion", default="-Waffle-OC")
+    args = parser.parse_args()
+
+    root = Path(args.kernel_dir).resolve()
+    disable_ksu_kprobes(root / "KernelSU" / "kernel")
+    apply_ksu_manual_hooks(root)
+    apply_droidspaces_cgroup_patch(root)
+    update_defconfig(root, args.localversion)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

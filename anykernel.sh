@@ -5,7 +5,7 @@
 ### AnyKernel setup
 # global properties
 properties() { '
-kernel.string=onclite-oc (SDM632 CPU/GPU overclock)
+kernel.string=Waffle-OC (SDM632 | KSU + SUSFS + DroidSpaces + OC)
 do.devicecheck=1
 do.modules=0
 do.systemless=1
