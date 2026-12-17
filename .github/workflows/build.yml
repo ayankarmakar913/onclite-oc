@@ -60,7 +60,7 @@ jobs:
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
             DTC_EXT=/usr/bin/dtc \
-            onclite-perf_defconfig
+            onc-perf_defconfig
           make -C kernel O=out ARCH=arm64 \
             CC=clang CLANG_TRIPLE=aarch64-linux-gnu- \
             CROSS_COMPILE=aarch64-linux-gnu- \
