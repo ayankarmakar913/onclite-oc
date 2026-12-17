@@ -22,6 +22,120 @@ def patch_once(path: Path, marker: str, target: str, replacement: str) -> None:
     print(f"[ok] patched {path}")
 
 
+def apply_susfs_reject_fixes(root: Path) -> None:
+    """Verify only expected .rej files from 50_add_susfs exist, fix them, and clean up."""
+    rejs = sorted(str(p.relative_to(root)) for p in root.rglob("*.rej"))
+    unexpected = [r for r in rejs if r not in ("fs/notify/fdinfo.c.rej", "fs/stat.c.rej")]
+    if unexpected:
+        raise RuntimeError(f"unexpected patch rejects: {unexpected}")
+
+    # Fix fs/notify/fdinfo.c Hunk #4
+    patch_once(
+        root / "fs/notify/fdinfo.c",
+        "INODE_STATE_SUS_KSTAT",
+        (
+            "\tinode_mark = container_of(mark, struct inotify_inode_mark, fsn_mark);\n"
+            "\tinode = igrab(mark->inode);\n"
+            "\tif (inode) {\n"
+            "\t\tseq_printf(m, \"inotify wd:%x ino:%lx sdev:%x mask:%x ignored_mask:0 \",\n"
+            "\t\t\t   inode_mark->wd, inode->i_ino, inode->i_sb->s_dev,\n"
+            "\t\t\t   inotify_mark_user_mask(mark));"
+        ),
+        (
+            "\tinode_mark = container_of(mark, struct inotify_inode_mark, fsn_mark);\n"
+            "\tinode = igrab(mark->inode);\n"
+            "\tif (inode) {\n"
+            "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n"
+            "\t\tu32 mask = inotify_mark_user_mask(mark);\n"
+            "\t\tif (likely(current->susfs_task_state & TASK_STRUCT_NON_ROOT_USER_APP_PROC) &&\n"
+            "\t\t\t\tunlikely(inode->i_state & INODE_STATE_SUS_KSTAT)) {\n"
+            "\t\t\tstruct path path;\n"
+            "\t\t\tchar *pathname = kmalloc(PAGE_SIZE, GFP_KERNEL);\n"
+            "\t\t\tchar *dpath;\n"
+            "\t\t\tif (!pathname) {\n"
+            "\t\t\t\tgoto out_seq_printf;\n"
+            "\t\t\t}\n"
+            "\t\t\tdpath = d_path(&file->f_path, pathname, PAGE_SIZE);\n"
+            "\t\t\tif (!dpath) {\n"
+            "\t\t\t\tgoto out_free_pathname;\n"
+            "\t\t\t}\n"
+            "\t\t\tif (kern_path(dpath, 0, &path)) {\n"
+            "\t\t\t\tgoto out_free_pathname;\n"
+            "\t\t\t}\n"
+            "\t\t\tseq_printf(m, \"inotify wd:%x ino:%lx sdev:%x mask:%x ignored_mask:0 \",\n"
+            "\t\t\t   inode_mark->wd, path.dentry->d_inode->i_ino, path.dentry->d_inode->i_sb->s_dev,\n"
+            "\t\t\t   mask);\n"
+            "\t\t\tshow_mark_fhandle(m, path.dentry->d_inode);\n"
+            "\t\t\tseq_putc(m, '\\n');\n"
+            "\t\t\tiput(inode);\n"
+            "\t\t\tpath_put(&path);\n"
+            "\t\t\tkfree(pathname);\n"
+            "\t\t\treturn;\n"
+            "out_free_pathname:\n"
+            "\t\t\tkfree(pathname);\n"
+            "\t\t}\n"
+            "out_seq_printf:\n"
+            "#endif\n"
+            "\t\tseq_printf(m, \"inotify wd:%x ino:%lx sdev:%x mask:%x ignored_mask:0 \",\n"
+            "\t\t\t   inode_mark->wd, inode->i_ino, inode->i_sb->s_dev,\n"
+            "\t\t\t   inotify_mark_user_mask(mark));"
+        ),
+    )
+
+    # Fix fs/stat.c Hunk #1
+    patch_once(
+        root / "fs/stat.c",
+        "susfs_sus_ino_for_generic_fillattr",
+        (
+            "#include <linux/pagemap.h>\n"
+            "\n"
+            "#include <asm/uaccess.h>\n"
+            "#include <asm/unistd.h>"
+        ),
+        (
+            "#include <linux/pagemap.h>\n"
+            "#if defined(CONFIG_KSU_SUSFS_SUS_KSTAT) || defined(CONFIG_KSU_SUSFS_SUS_MOUNT)\n"
+            "#include <linux/susfs_def.h>\n"
+            "#endif\n"
+            "\n"
+            "#include <asm/uaccess.h>\n"
+            "#include <asm/unistd.h>\n"
+            "\n"
+            "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n"
+            "extern void susfs_sus_ino_for_generic_fillattr(unsigned long ino, struct kstat *stat);\n"
+            "#endif"
+        ),
+    )
+    patch_once(
+        root / "fs/stat.c",
+        "INODE_STATE_SUS_KSTAT",
+        (
+            "void generic_fillattr(struct inode *inode, struct kstat *stat)\n"
+            "{\n"
+            "\tstat->dev = inode->i_sb->s_dev;"
+        ),
+        (
+            "void generic_fillattr(struct inode *inode, struct kstat *stat)\n"
+            "{\n"
+            "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n"
+            "\tif (likely(current->susfs_task_state & TASK_STRUCT_NON_ROOT_USER_APP_PROC) &&\n"
+            "\t\t\tunlikely(inode->i_state & INODE_STATE_SUS_KSTAT)) {\n"
+            "\t\tsusfs_sus_ino_for_generic_fillattr(inode->i_ino, stat);\n"
+            "\t\tstat->mode = inode->i_mode;\n"
+            "\t\tstat->rdev = inode->i_rdev;\n"
+            "\t\tstat->uid = inode->i_uid;\n"
+            "\t\tstat->gid = inode->i_gid;\n"
+            "\t\treturn;\n"
+            "\t}\n"
+            "#endif\n"
+            "\tstat->dev = inode->i_sb->s_dev;"
+        ),
+    )
+
+    for r in rejs:
+        (root / r).unlink(missing_ok=True)
+
+
 def disable_ksu_kprobes(ksu_dir: Path) -> None:
     """Follow susfs4ksu README: disable CONFIG_KPROBES hooks inside KernelSU."""
     pattern = re.compile(r"^(\s*)#ifdef\s+CONFIG_KPROBES\b", re.M)
@@ -407,6 +521,7 @@ def main() -> int:
     args = parser.parse_args()
 
     root = Path(args.kernel_dir).resolve()
+    apply_susfs_reject_fixes(root)
     disable_ksu_kprobes(root / "KernelSU" / "kernel")
     apply_ksu_manual_hooks(root)
     apply_droidspaces_cgroup_patch(root)
