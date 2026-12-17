@@ -379,6 +379,57 @@ def fix_netprio_cgroup(root: Path) -> None:
             print(f"[ok] replaced css->cgroup->id with css->id in {rel}")
 
 
+def backport_path_umount(root: Path) -> None:
+    """Backport can_umount + path_umount to fs/namespace.c and fs/internal.h."""
+    patch_once(
+        root / "fs/namespace.c",
+        "int path_umount(",
+        "SYSCALL_DEFINE2(umount, char __user *, name, int, flags)",
+        (
+            "static int can_umount(const struct path *path, int flags)\n"
+            "{\n"
+            "\tstruct mount *mnt = real_mount(path->mnt);\n"
+            "\n"
+            "\tif (flags & ~(MNT_FORCE | MNT_DETACH | MNT_EXPIRE | UMOUNT_NOFOLLOW))\n"
+            "\t\treturn -EINVAL;\n"
+            "\tif (!may_mount())\n"
+            "\t\treturn -EPERM;\n"
+            "\tif (path->dentry != path->mnt->mnt_root)\n"
+            "\t\treturn -EINVAL;\n"
+            "\tif (!check_mnt(mnt))\n"
+            "\t\treturn -EINVAL;\n"
+            "\tif (mnt->mnt.mnt_flags & MNT_LOCKED)\n"
+            "\t\treturn -EINVAL;\n"
+            "\tif (flags & MNT_FORCE && !capable(CAP_SYS_ADMIN))\n"
+            "\t\treturn -EPERM;\n"
+            "\treturn 0;\n"
+            "}\n"
+            "\n"
+            "int path_umount(struct path *path, int flags)\n"
+            "{\n"
+            "\tstruct mount *mnt = real_mount(path->mnt);\n"
+            "\tint ret;\n"
+            "\n"
+            "\tret = can_umount(path, flags);\n"
+            "\tif (!ret)\n"
+            "\t\tret = do_umount(mnt, flags);\n"
+            "\n"
+            "\tdput(path->dentry);\n"
+            "\tmntput_no_expire(mnt);\n"
+            "\treturn ret;\n"
+            "}\n"
+            "\n"
+            "SYSCALL_DEFINE2(umount, char __user *, name, int, flags)"
+        ),
+    )
+    patch_once(
+        root / "fs/internal.h",
+        "path_umount(",
+        "extern void __init mnt_init(void);",
+        "extern void __init mnt_init(void);\nint path_umount(struct path *path, int flags);",
+    )
+
+
 def fix_overlayfs_and_irq_work(root: Path) -> None:
     """Fix 4-arg vfs_getattr in overlayfs/inode.c and missing irq_work.h in cpufreq_interactive.c."""
     ovl = root / "fs/overlayfs/inode.c"
@@ -562,6 +613,7 @@ def main() -> int:
     disable_ksu_kprobes(root / "KernelSU" / "kernel")
     apply_ksu_manual_hooks(root)
     fix_netprio_cgroup(root)
+    backport_path_umount(root)
     fix_overlayfs_and_irq_work(root)
     apply_droidspaces_cgroup_patch(root)
     update_defconfig(root, args.localversion)
