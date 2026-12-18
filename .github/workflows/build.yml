@@ -43,6 +43,22 @@ jobs:
             -b lineage-24.0 \
             https://codeberg.org/hadad/android_kernel_xiaomi_onclite.git kernel
 
+      - name: Integrate KernelSU v0.9.5 + SUSFS v1.5.5
+        run: |
+          git clone --depth 1 --single-branch -b kernel-4.9 \
+            https://gitlab.com/simonpunk/susfs4ksu.git susfs4ksu
+          ( cd kernel && curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/v0.9.5/kernel/setup.sh" | bash -s v0.9.5 )
+          cp susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch kernel/KernelSU/
+          sed -i 's|#define DEVPTS_DOMAIN "u:object_r:ksu_file:s0"|#define DEVPTS_DOMAIN "u:object_r:devpts:s0"|' kernel/KernelSU/10_enable_susfs_for_ksu.patch
+          ( cd kernel/KernelSU && patch -p1 --forward < 10_enable_susfs_for_ksu.patch )
+          cp -r susfs4ksu/kernel_patches/fs/* kernel/fs/
+          cp -r susfs4ksu/kernel_patches/include/linux/* kernel/include/linux/
+          cp susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.9.patch kernel/
+          ( cd kernel && patch -p1 --fuzz=3 --no-backup-if-mismatch < 50_add_susfs_in_kernel-4.9.patch || true )
+
+      - name: Apply KSU manual hooks, DroidSpaces & defconfig
+        run: python3 patch_waffle.py kernel --localversion="-LineageOS24-OC"
+
       - name: Apply overclock patches
         run: python3 apply_oc.py kernel --level "${{ inputs.level }}"
 
