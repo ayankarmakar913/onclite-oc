@@ -106,6 +106,59 @@ def recover_addition_only_reject(rej_path: Path) -> bool:
     return True
 
 
+def fix_legacy_cmdline(root: Path) -> None:
+    """Fix misplaced fuzz=3 patch in short LOS 20 fs/proc/cmdline.c."""
+    p = root / "fs/proc/cmdline.c"
+    text = p.read_text(encoding="utf-8")
+    if "CONFIG_INITRAMFS_IGNORE_SKIP_FLAG" in text:
+        return
+    p.write_text(
+        "#include <linux/fs.h>\n"
+        "#include <linux/init.h>\n"
+        "#include <linux/proc_fs.h>\n"
+        "#include <linux/seq_file.h>\n"
+        "\n"
+        "#ifdef CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG\n"
+        "extern struct static_key_false susfs_is_fake_cmdline_or_bootconfig_buffer_set;\n"
+        "extern void susfs_spoof_cmdline_or_bootconfig(struct seq_file *m);\n"
+        "#endif\n"
+        "\n"
+        "static int cmdline_proc_show(struct seq_file *m, void *v)\n"
+        "{\n"
+        "#ifdef CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG\n"
+        "\tif (static_branch_likely(&susfs_is_fake_cmdline_or_bootconfig_buffer_set)) {\n"
+        "\t\tsusfs_spoof_cmdline_or_bootconfig(m);\n"
+        "\t\tseq_putc(m, '\\n');\n"
+        "\t\treturn 0;\n"
+        "\t}\n"
+        "#endif\n"
+        "\tseq_printf(m, \"%s\\n\", saved_command_line);\n"
+        "\treturn 0;\n"
+        "}\n"
+        "\n"
+        "static int cmdline_proc_open(struct inode *inode, struct file *file)\n"
+        "{\n"
+        "\treturn single_open(file, cmdline_proc_show, NULL);\n"
+        "}\n"
+        "\n"
+        "static const struct file_operations cmdline_proc_fops = {\n"
+        "\t.open\t\t= cmdline_proc_open,\n"
+        "\t.read\t\t= seq_read,\n"
+        "\t.llseek\t\t= seq_lseek,\n"
+        "\t.release\t= single_release,\n"
+        "};\n"
+        "\n"
+        "static int __init proc_cmdline_init(void)\n"
+        "{\n"
+        "\tproc_create(\"cmdline\", 0, NULL, &cmdline_proc_fops);\n"
+        "\treturn 0;\n"
+        "}\n"
+        "fs_initcall(proc_cmdline_init);\n",
+        encoding="utf-8",
+    )
+    print("[ok] fixed fs/proc/cmdline.c for LOS 20")
+
+
 def patch_legacy_stat_kstat(root: Path) -> bool:
     """Adapt SUSFS kstat hook to non-statx 2-arg vfs_getattr_nosec (LOS 20)."""
     stat_c = root / "fs/stat.c"
@@ -261,6 +314,7 @@ def main() -> int:
     args = parser.parse_args()
     root = Path(args.kernel_dir).resolve()
     cleanup_rejects(root)
+    fix_legacy_cmdline(root)
     unstatic_selinux(root)
     apply_droidspaces_fixes(root)
     return 0
