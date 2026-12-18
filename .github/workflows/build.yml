@@ -43,54 +43,122 @@ jobs:
             -b sixteen-qpr2 \
             https://github.com/aosp-onclite/waffle_kernel_xiaomi_onclite.git kernel
 
-      - name: Integrate KernelSU v0.9.5 + SUSFS v1.5.5
+      - name: Integrate BakaSU + SUSFS 4.9 (JackA1ltman)
         run: |
-          git clone --depth 1 --single-branch -b kernel-4.9 \
-            https://gitlab.com/simonpunk/susfs4ksu.git susfs4ksu
-          ( cd kernel && curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/v0.9.5/kernel/setup.sh" | bash -s v0.9.5 )
-          cp susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch kernel/KernelSU/
-          sed -i 's|#define DEVPTS_DOMAIN "u:object_r:ksu_file:s0"|#define DEVPTS_DOMAIN "u:object_r:devpts:s0"|' kernel/KernelSU/10_enable_susfs_for_ksu.patch
-          ( cd kernel/KernelSU && patch -p1 --forward < 10_enable_susfs_for_ksu.patch )
-          cp -r susfs4ksu/kernel_patches/fs/* kernel/fs/
-          cp -r susfs4ksu/kernel_patches/include/linux/* kernel/include/linux/
-          cp susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.9.patch kernel/
-          ( cd kernel && patch -p1 --fuzz=3 --no-backup-if-mismatch < 50_add_susfs_in_kernel-4.9.patch || true )
+          KSU_PIN=de80463b1a177d149ca90d4c621ac22f791c22d5
+          SUSFS_PIN=ec069a4e34f992d602a6b40d2e211df2516e2865
 
-      - name: Apply KSU manual hooks, DroidSpaces & defconfig
-        run: python3 patch_waffle.py kernel --localversion="-Waffle-OC"
+          git init --quiet susfs_src
+          git -C susfs_src remote add origin https://github.com/JackA1ltman/NonGKI_Kernel_Build_2nd.git
+          git -C susfs_src fetch --quiet --depth 1 origin "$SUSFS_PIN"
+          git -C susfs_src checkout --quiet FETCH_HEAD
+
+          (
+            cd kernel
+            curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/${KSU_PIN}/kernel/setup.sh" | bash -s "$KSU_PIN"
+            [ "$(git -C KernelSU rev-parse HEAD)" = "$KSU_PIN" ]
+            patch -p1 --fuzz=3 < ../susfs_src/Patches/Patch/susfs_patch_to_4.9.patch || true
+          )
+          python3 patch_vortex.py kernel
+          (
+            cd kernel
+            bash ../susfs_src/Patches/susfs_inline_hook_patches.sh
+            grep -E '^#define SUSFS_VERSION ' include/linux/susfs.h
+          )
 
       - name: Apply overclock patches
         run: python3 apply_oc.py kernel --level "${{ inputs.level }}"
 
-      - name: Fetch proton-clang
-        run: git clone --depth 1 https://github.com/kdrag0n/proton-clang.git tc
+      - name: Fetch AOSP Clang r563880c
+        run: |
+          mkdir -p tc
+          curl -fL --retry 3 -o clang.tar.gz \
+            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android16-qpr2-release/clang-r563880c.tar.gz"
+          tar -xzf clang.tar.gz -C tc
+          rm -f clang.tar.gz
+          "$PWD/tc/bin/clang" --version
 
-      - name: Build Image.gz-dtb
+      - name: Build Image.gz-dtb (Vortex Kernel)
         run: |
           export PATH="$PWD/tc/bin:$PATH"
-          # The in-tree dtc predates "-@" (CONFIG_BUILD_ARM64_DT_OVERLAY exports
-          # DTC_FLAGS := -@), so use the distro dtc instead.
+          export LLVM=1
+          export LLVM_IAS=1
+          export CLANG_TRIPLE=aarch64-linux-gnu-
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+          export LOCALVERSION=
+          export KBUILD_BUILD_USER=ayankarmakar913
+          export KBUILD_BUILD_HOST=Vortex
+          export KCFLAGS="-O2 -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=int-conversion -Wno-error=incompatible-pointer-types -Wno-error=incompatible-function-pointer-types"
+
+          LLVM_TOOLS="LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip ld-name=lld EXTRAVERSION="
           dtc --version
-          make -C kernel O=out ARCH=arm64 \
-            CC=clang CLANG_TRIPLE=aarch64-linux-gnu- \
-            CROSS_COMPILE=aarch64-linux-gnu- \
-            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-            DTC_EXT=/usr/bin/dtc \
-            onc-perf_defconfig
-          make -C kernel O=out ARCH=arm64 \
-            CC=clang CLANG_TRIPLE=aarch64-linux-gnu- \
-            CROSS_COMPILE=aarch64-linux-gnu- \
-            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-            DTC_EXT=/usr/bin/dtc \
-            -j"$(nproc)" Image.gz-dtb
+
+          make -C kernel O=out ARCH=arm64 $LLVM_TOOLS DTC_EXT=/usr/bin/dtc onc-perf_defconfig
+
+          # Kernel name & clean version string
+          kernel/scripts/config --file kernel/out/.config \
+            --set-str CONFIG_LOCALVERSION "-Vortex-OC" \
+            --disable CONFIG_LOCALVERSION_AUTO \
+            --disable CONFIG_LOCALVERSION_SHA
+
+          # BakaSU + SUSFS
+          kernel/scripts/config --file kernel/out/.config \
+            -e CONFIG_KSU \
+            -e CONFIG_KSU_SUSFS \
+            -e CONFIG_KSU_SUSFS_SUS_PATH \
+            -e CONFIG_KSU_SUSFS_SUS_MOUNT \
+            -e CONFIG_KSU_SUSFS_SUS_KSTAT \
+            -e CONFIG_KSU_SUSFS_SPOOF_UNAME \
+            -e CONFIG_KSU_SUSFS_ENABLE_LOG \
+            -e CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+            -e CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
+            -e CONFIG_KSU_SUSFS_OPEN_REDIRECT \
+            -e CONFIG_KSU_SUSFS_SUS_MAP \
+            -e CONFIG_THREAD_INFO_IN_TASK
+
+          # DroidSpaces (non-GKI 4.9)
+          kernel/scripts/config --file kernel/out/.config \
+            -d CONFIG_ANDROID_PARANOID_NETWORK \
+            -e CONFIG_SYSCTL -e CONFIG_SYSVIPC -e CONFIG_POSIX_MQUEUE \
+            -e CONFIG_NAMESPACES -e CONFIG_PID_NS -e CONFIG_UTS_NS -e CONFIG_IPC_NS -e CONFIG_USER_NS -e CONFIG_NET_NS \
+            -e CONFIG_SECCOMP -e CONFIG_SECCOMP_FILTER \
+            -e CONFIG_CGROUPS -e CONFIG_CGROUP_DEVICE -e CONFIG_CGROUP_SCHED -e CONFIG_FAIR_GROUP_SCHED \
+            -e CONFIG_CGROUP_FREEZER -e CONFIG_CGROUP_NET_PRIO -e CONFIG_CGROUP_PIDS -e CONFIG_CPUSETS -e CONFIG_CGROUP_CPUACCT \
+            -e CONFIG_MEMCG -e CONFIG_MEMCG_SWAP -e CONFIG_CFS_BANDWIDTH \
+            -e CONFIG_DEVTMPFS -e CONFIG_OVERLAY_FS -e CONFIG_TMPFS_POSIX_ACL -e CONFIG_TMPFS_XATTR \
+            -e CONFIG_FW_LOADER -e CONFIG_FW_LOADER_USER_HELPER -e CONFIG_FW_LOADER_COMPRESS \
+            -e CONFIG_VETH -e CONFIG_BRIDGE -e CONFIG_MACVLAN \
+            -e CONFIG_NETFILTER -e CONFIG_BRIDGE_NETFILTER -e CONFIG_NETFILTER_ADVANCED \
+            -e CONFIG_NF_CONNTRACK -e CONFIG_IP_NF_IPTABLES -e CONFIG_IP_NF_FILTER \
+            -e CONFIG_NF_NAT -e CONFIG_NF_TABLES -e CONFIG_IP_NF_TARGET_MASQUERADE \
+            -e CONFIG_NETFILTER_XT_TARGET_MASQUERADE -e CONFIG_NETFILTER_XT_TARGET_TCPMSS \
+            -e CONFIG_NETFILTER_XT_MATCH_ADDRTYPE -e CONFIG_NF_CONNTRACK_NETLINK -e CONFIG_NF_NAT_REDIRECT \
+            -e CONFIG_IP_ADVANCED_ROUTER -e CONFIG_IP_MULTIPLE_TABLES \
+            -e CONFIG_NF_CONNTRACK_IPV4 -e CONFIG_NF_NAT_IPV4 -e CONFIG_IP_NF_NAT \
+            -e CONFIG_IPV6 -e CONFIG_IPV6_MULTIPLE_TABLES -e CONFIG_IP6_NF_IPTABLES -e CONFIG_IP6_NF_FILTER \
+            -e CONFIG_IP6_NF_MANGLE -e CONFIG_IP6_NF_NAT -e CONFIG_IP6_NF_TARGET_MASQUERADE \
+            -e CONFIG_NF_CONNTRACK_IPV6 -e CONFIG_NF_NAT_IPV6 \
+            -e CONFIG_NETFILTER_XT_MATCH_COMMENT -e CONFIG_NETFILTER_XT_MATCH_STATE -e CONFIG_NETFILTER_XT_MATCH_CONNTRACK \
+            -e CONFIG_NETFILTER_XT_MATCH_MULTIPORT -e CONFIG_NETFILTER_XT_MATCH_HL \
+            -e CONFIG_IP_NF_TARGET_REJECT -e CONFIG_IP6_NF_TARGET_REJECT \
+            -e CONFIG_NETFILTER_XT_TARGET_LOG -e CONFIG_IP_NF_TARGET_ULOG \
+            -e CONFIG_NETFILTER_XT_MATCH_RECENT -e CONFIG_NETFILTER_XT_MATCH_LIMIT -e CONFIG_NETFILTER_XT_MATCH_HASHLIMIT \
+            -e CONFIG_NETFILTER_XT_MATCH_OWNER -e CONFIG_NETFILTER_XT_MATCH_PKTTYPE \
+            -e CONFIG_NETFILTER_XT_MATCH_MARK -e CONFIG_NETFILTER_XT_TARGET_MARK \
+            -e CONFIG_IP_SET -e CONFIG_IP_SET_HASH_IP -e CONFIG_IP_SET_HASH_NET -e CONFIG_NETFILTER_XT_SET \
+            -e CONFIG_NETFILTER_NETLINK_QUEUE -e CONFIG_NETFILTER_NETLINK_LOG -e CONFIG_NETFILTER_XT_TARGET_NFLOG
+
+          make -C kernel O=out ARCH=arm64 $LLVM_TOOLS DTC_EXT=/usr/bin/dtc olddefconfig
+          make -C kernel O=out ARCH=arm64 $LLVM_TOOLS DTC_EXT=/usr/bin/dtc -j"$(nproc)" Image.gz-dtb
 
       - name: Package AnyKernel3 zip
         run: |
           git clone --depth 1 https://github.com/osm0sis/AnyKernel3.git ak3
           cp anykernel.sh ak3/anykernel.sh
           cp kernel/out/arch/arm64/boot/Image.gz-dtb ak3/Image.gz-dtb
-          ( cd ak3 && zip -r9 "../waffle-oc-${{ inputs.level }}.zip" . -x ".git/*" "README.md" "*.zip" )
-          ls -lh "waffle-oc-${{ inputs.level }}.zip"
+          ( cd ak3 && zip -r9 "../vortex-oc-${{ inputs.level }}.zip" . -x ".git/*" "README.md" "*.zip" )
+          ls -lh "vortex-oc-${{ inputs.level }}.zip"
 
       - name: Fetch stock boot image
         if: inputs.boot_url != ''
@@ -104,22 +172,22 @@ jobs:
           python3 repack_boot.py \
             boot-source \
             kernel/out/arch/arm64/boot/Image.gz-dtb \
-            "boot-onclite-oc-${{ inputs.level }}.img"
-          ls -lh "boot-onclite-oc-${{ inputs.level }}.img"
+            "boot-vortex-oc-${{ inputs.level }}.img"
+          ls -lh "boot-vortex-oc-${{ inputs.level }}.img"
 
       - name: Upload AnyKernel3 zip
         uses: actions/upload-artifact@v4
         with:
-          name: waffle-oc-${{ inputs.level }}-zip
-          path: waffle-oc-${{ inputs.level }}.zip
+          name: vortex-oc-${{ inputs.level }}-zip
+          path: vortex-oc-${{ inputs.level }}.zip
           if-no-files-found: error
 
       - name: Upload boot image
         if: inputs.boot_url != ''
         uses: actions/upload-artifact@v4
         with:
-          name: boot-onclite-oc-${{ inputs.level }}
-          path: boot-onclite-oc-${{ inputs.level }}.img
+          name: boot-vortex-oc-${{ inputs.level }}
+          path: boot-vortex-oc-${{ inputs.level }}.img
           if-no-files-found: error
 
       - name: Upload raw kernel

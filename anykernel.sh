@@ -5,7 +5,7 @@
 ### AnyKernel setup
 # global properties
 properties() { '
-kernel.string=Waffle-OC (SDM632 | KSU + SUSFS + DroidSpaces + OC)
+kernel.string=Vortex Kernel by ayankarmakar913 (SDM632 | BakaSU + SUSFS + DroidSpaces + OC)
 do.devicecheck=1
 do.modules=0
 do.systemless=1
