@@ -98,7 +98,7 @@ jobs:
 
           # Kernel name & clean version string
           kernel/scripts/config --file kernel/out/.config \
-            --set-str CONFIG_LOCALVERSION "-Hyperion-LOS23.2" \
+            --set-str CONFIG_LOCALVERSION "-Hyperion" \
             --disable CONFIG_LOCALVERSION_AUTO \
             --disable CONFIG_LOCALVERSION_SHA
 
@@ -157,8 +157,8 @@ jobs:
           git clone --depth 1 https://github.com/osm0sis/AnyKernel3.git ak3
           cp anykernel.sh ak3/anykernel.sh
           cp kernel/out/arch/arm64/boot/Image.gz-dtb ak3/Image.gz-dtb
-          ( cd ak3 && zip -r9 "../hyperion-los23.2-${{ inputs.level }}.zip" . -x ".git/*" "README.md" "*.zip" )
-          ls -lh "hyperion-los23.2-${{ inputs.level }}.zip"
+          ( cd ak3 && zip -r9 "../hyperion-kernel-${{ inputs.level }}.zip" . -x ".git/*" "README.md" "*.zip" )
+          ls -lh "hyperion-kernel-${{ inputs.level }}.zip"
 
       - name: Fetch stock boot image
         if: inputs.boot_url != ''
@@ -172,22 +172,22 @@ jobs:
           python3 repack_boot.py \
             boot-source \
             kernel/out/arch/arm64/boot/Image.gz-dtb \
-            "boot-hyperion-los23.2-${{ inputs.level }}.img"
-          ls -lh "boot-hyperion-los23.2-${{ inputs.level }}.img"
+            "boot-hyperion-kernel-${{ inputs.level }}.img"
+          ls -lh "boot-hyperion-kernel-${{ inputs.level }}.img"
 
       - name: Upload AnyKernel3 zip
         uses: actions/upload-artifact@v4
         with:
-          name: hyperion-los23.2-${{ inputs.level }}-zip
-          path: hyperion-los23.2-${{ inputs.level }}.zip
+          name: hyperion-kernel-${{ inputs.level }}-zip
+          path: hyperion-kernel-${{ inputs.level }}.zip
           if-no-files-found: error
 
       - name: Upload boot image
         if: inputs.boot_url != ''
         uses: actions/upload-artifact@v4
         with:
-          name: boot-hyperion-los23.2-${{ inputs.level }}
-          path: boot-hyperion-los23.2-${{ inputs.level }}.img
+          name: boot-hyperion-kernel-${{ inputs.level }}
+          path: boot-hyperion-kernel-${{ inputs.level }}.img
           if-no-files-found: error
 
       - name: Upload raw kernel
