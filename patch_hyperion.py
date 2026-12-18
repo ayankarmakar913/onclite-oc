@@ -106,6 +106,62 @@ def recover_addition_only_reject(rej_path: Path) -> bool:
     return True
 
 
+def patch_legacy_stat_kstat(root: Path) -> bool:
+    """Adapt SUSFS kstat hook to non-statx 2-arg vfs_getattr_nosec (LOS 20)."""
+    stat_c = root / "fs/stat.c"
+    text = stat_c.read_text(encoding="utf-8")
+    old = (
+        "int vfs_getattr_nosec(struct path *path, struct kstat *stat)\n"
+        "{\n"
+        "\tstruct inode *inode = d_backing_inode(path->dentry);\n"
+        "\n"
+        "\tif (inode->i_op->getattr)\n"
+        "\t\treturn inode->i_op->getattr(path->mnt, path->dentry, stat);\n"
+        "\n"
+        "\tgeneric_fillattr(inode, stat);\n"
+        "\treturn 0;\n"
+        "}"
+    )
+    new = (
+        "int vfs_getattr_nosec(struct path *path, struct kstat *stat)\n"
+        "{\n"
+        "\tstruct inode *inode = d_backing_inode(path->dentry);\n"
+        "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n"
+        "\tu32 susfs_mask = 0;\n"
+        "\n"
+        "\tif (susfs_is_current_app_uid()) {\n"
+        "\t\tbool is_fuse = false;\n"
+        "\t\tif (susfs_is_inode_sus_kstat(d_backing_inode(path->dentry), &is_fuse)) {\n"
+        "\t\t\tsusfs_mask = is_fuse ? STATX_SUS_KSTAT_FUSE : STATX_SUS_KSTAT;\n"
+        "\t\t}\n"
+        "\t}\n"
+        "#endif\n"
+        "\n"
+        "\tif (inode->i_op->getattr) {\n"
+        "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n"
+        "\t\tint err = inode->i_op->getattr(path->mnt, path->dentry, stat);\n"
+        "\t\tif (!err && susfs_mask)\n"
+        "\t\t\tsusfs_sus_kstat_spoof_generic_fillattr(inode, stat, susfs_mask);\n"
+        "\t\treturn err;\n"
+        "#else\n"
+        "\t\treturn inode->i_op->getattr(path->mnt, path->dentry, stat);\n"
+        "#endif\n"
+        "\t}\n"
+        "\n"
+        "\tgeneric_fillattr(inode, stat);\n"
+        "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n"
+        "\tif (susfs_mask)\n"
+        "\t\tsusfs_sus_kstat_spoof_generic_fillattr(inode, stat, susfs_mask);\n"
+        "#endif\n"
+        "\treturn 0;\n"
+        "}"
+    )
+    if old not in text:
+        return False
+    stat_c.write_text(text.replace(old, new, 1), encoding="utf-8")
+    return True
+
+
 def cleanup_rejects(root: Path) -> None:
     rejs = sorted(
         p for p in root.rglob("*.rej")
@@ -119,6 +175,9 @@ def cleanup_rejects(root: Path) -> None:
             r.unlink()
         elif recover_addition_only_reject(r):
             print(f"[ok] recovered addition-only reject: {r.relative_to(root)}")
+        elif str(r.relative_to(root)) == "fs/stat.c.rej" and patch_legacy_stat_kstat(root):
+            print("[ok] adapted fs/stat.c kstat hook for 2-arg vfs_getattr_nosec")
+            r.unlink()
         else:
             real.append(str(r.relative_to(root)))
     if real:
