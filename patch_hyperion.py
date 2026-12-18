@@ -265,6 +265,18 @@ def unstatic_selinux(root: Path) -> None:
             print(f"[skip] not static in {rel}: {pattern}")
 
 
+def export_clang_flags(root: Path) -> None:
+    """Export CLANG_FLAGS in top-level Makefile so KSU preinit_runner compiles for arm64."""
+    mk = root / "Makefile"
+    text = mk.read_text(encoding="utf-8")
+    if "export CLANG_FLAGS" in text:
+        return
+    anchor = "KBUILD_AFLAGS\t+= $(CLANG_FLAGS)\n"
+    if anchor in text:
+        mk.write_text(text.replace(anchor, anchor + "export CLANG_FLAGS\n", 1), encoding="utf-8")
+        print("[ok] exported CLANG_FLAGS in Makefile")
+
+
 def apply_droidspaces_fixes(root: Path) -> None:
     # 1. netprio_cgroup css->cgroup->id -> css->id
     for rel in ("include/net/netprio_cgroup.h", "net/core/netprio_cgroup.c"):
@@ -316,6 +328,7 @@ def main() -> int:
     cleanup_rejects(root)
     fix_legacy_cmdline(root)
     unstatic_selinux(root)
+    export_clang_flags(root)
     apply_droidspaces_fixes(root)
     return 0
 

@@ -89,7 +89,7 @@ jobs:
           export LOCALVERSION=
           export KBUILD_BUILD_USER=ayankarmakar913
           export KBUILD_BUILD_HOST=Hyperion
-          export KCFLAGS="-O2 -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=int-conversion -Wno-error=incompatible-pointer-types -Wno-error=incompatible-function-pointer-types"
+          export KCFLAGS="-O2 -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=int-conversion -Wno-error=incompatible-pointer-types -Wno-error=incompatible-function-pointer-types -Wno-error=enum-conversion -Wno-enum-conversion"
 
           LLVM_TOOLS="CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- EXTRAVERSION="
           dtc --version
