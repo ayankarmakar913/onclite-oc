@@ -91,7 +91,7 @@ jobs:
           export KBUILD_BUILD_HOST=Hyperion
           export KCFLAGS="-O2 -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=int-conversion -Wno-error=incompatible-pointer-types -Wno-error=incompatible-function-pointer-types"
 
-          LLVM_TOOLS="LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip ld-name=lld EXTRAVERSION="
+          LLVM_TOOLS="CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip ld-name=lld EXTRAVERSION="
           dtc --version
 
           make -C kernel O=out ARCH=arm64 $LLVM_TOOLS DTC_EXT=/usr/bin/dtc onclite-perf_defconfig
