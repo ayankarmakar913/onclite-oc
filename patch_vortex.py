@@ -59,7 +59,7 @@ def unstatic_selinux(root: Path) -> None:
             print(f"[warn] missing {rel}")
             continue
         text = p.read_text(encoding="utf-8")
-        new_text, n = re.subn(rf"\bstatic\s+({pattern})", r"\1", text, count=1)
+        new_text, n = re.subn(rf"\bstatic\s+({pattern})", r"\1", text)
         if n:
             p.write_text(new_text, encoding="utf-8")
             print(f"[ok] unstatic {pattern} in {rel}")
