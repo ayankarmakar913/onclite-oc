@@ -45,8 +45,8 @@ jobs:
 
       - name: Integrate BakaSU + SUSFS 4.9 (JackA1ltman)
         run: |
-          KSU_PIN=de80463b1a177d149ca90d4c621ac22f791c22d5
-          SUSFS_PIN=ec069a4e34f992d602a6b40d2e211df2516e2865
+          KSU_PIN=5a0e8dd6cbfe62690d8060a3c3e98d35fe686eac
+          SUSFS_PIN=9cf4a5cf8598f4ed0cb4ecf3513702eaf0d32a4b
 
           git init --quiet susfs_src
           git -C susfs_src remote add origin https://github.com/JackA1ltman/NonGKI_Kernel_Build_2nd.git
@@ -98,7 +98,7 @@ jobs:
 
           # Kernel name & clean version string
           kernel/scripts/config --file kernel/out/.config \
-            --set-str CONFIG_LOCALVERSION "-Hyperion-LOS24" \
+            --set-str CONFIG_LOCALVERSION "-Hyperion-A17" \
             --disable CONFIG_LOCALVERSION_AUTO \
             --disable CONFIG_LOCALVERSION_SHA
 
@@ -157,8 +157,8 @@ jobs:
           git clone --depth 1 https://github.com/osm0sis/AnyKernel3.git ak3
           cp anykernel.sh ak3/anykernel.sh
           cp kernel/out/arch/arm64/boot/Image.gz-dtb ak3/Image.gz-dtb
-          ( cd ak3 && zip -r9 "../hyperion-los24-${{ inputs.level }}.zip" . -x ".git/*" "README.md" "*.zip" )
-          ls -lh "hyperion-los24-${{ inputs.level }}.zip"
+          ( cd ak3 && zip -r9 "../hyperion-android17-${{ inputs.level }}.zip" . -x ".git/*" "README.md" "*.zip" )
+          ls -lh "hyperion-android17-${{ inputs.level }}.zip"
 
       - name: Fetch stock boot image
         if: inputs.boot_url != ''
@@ -172,22 +172,22 @@ jobs:
           python3 repack_boot.py \
             boot-source \
             kernel/out/arch/arm64/boot/Image.gz-dtb \
-            "boot-hyperion-los24-${{ inputs.level }}.img"
-          ls -lh "boot-hyperion-los24-${{ inputs.level }}.img"
+            "boot-hyperion-android17-${{ inputs.level }}.img"
+          ls -lh "boot-hyperion-android17-${{ inputs.level }}.img"
 
       - name: Upload AnyKernel3 zip
         uses: actions/upload-artifact@v4
         with:
-          name: hyperion-los24-${{ inputs.level }}-zip
-          path: hyperion-los24-${{ inputs.level }}.zip
+          name: hyperion-android17-${{ inputs.level }}-zip
+          path: hyperion-android17-${{ inputs.level }}.zip
           if-no-files-found: error
 
       - name: Upload boot image
         if: inputs.boot_url != ''
         uses: actions/upload-artifact@v4
         with:
-          name: boot-hyperion-los24-${{ inputs.level }}
-          path: boot-hyperion-los24-${{ inputs.level }}.img
+          name: boot-hyperion-android17-${{ inputs.level }}
+          path: boot-hyperion-android17-${{ inputs.level }}.img
           if-no-files-found: error
 
       - name: Upload raw kernel
