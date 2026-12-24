@@ -45,8 +45,8 @@ jobs:
 
       - name: Integrate BakaSU + SUSFS 4.9 (JackA1ltman)
         run: |
-          KSU_PIN=de80463b1a177d149ca90d4c621ac22f791c22d5
-          SUSFS_PIN=ec069a4e34f992d602a6b40d2e211df2516e2865
+          KSU_PIN=5a0e8dd6cbfe62690d8060a3c3e98d35fe686eac
+          SUSFS_PIN=9cf4a5cf8598f4ed0cb4ecf3513702eaf0d32a4b
 
           git init --quiet susfs_src
           git -C susfs_src remote add origin https://github.com/JackA1ltman/NonGKI_Kernel_Build_2nd.git
