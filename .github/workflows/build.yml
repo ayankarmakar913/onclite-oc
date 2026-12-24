@@ -67,7 +67,9 @@ jobs:
           )
 
       - name: Apply overclock patches
-        run: python3 apply_oc.py kernel --level "${{ inputs.level }}"
+        run: |
+          python3 apply_oc.py kernel --level "${{ inputs.level }}"
+          python3 patch_vortex_tier2.py kernel --level "${{ inputs.level }}"
 
       - name: Fetch AOSP Clang r563880c
         run: |
@@ -162,7 +164,8 @@ jobs:
             -e CONFIG_TCP_CONG_ADVANCED -e CONFIG_TCP_CONG_BBR -e CONFIG_TCP_CONG_WESTWOOD -e CONFIG_TCP_CONG_CUBIC \
             -e CONFIG_DEFAULT_BBR -e CONFIG_NETFILTER_XT_TARGET_HL \
             -e CONFIG_USB_CONFIGFS_F_HID \
-            -d CONFIG_DEBUG_INFO -d CONFIG_SCHEDSTATS -d CONFIG_IPC_LOGGING -d CONFIG_PRINTK_TIME
+            -d CONFIG_DEBUG_INFO -d CONFIG_SCHEDSTATS -d CONFIG_IPC_LOGGING -d CONFIG_PRINTK_TIME \
+            -d CONFIG_CPU_FREQ_STAT_DETAILS -d CONFIG_SCHED_DEBUG
 
           make -C kernel O=out ARCH=arm64 $LLVM_TOOLS DTC_EXT=/usr/bin/dtc olddefconfig
           make -C kernel O=out ARCH=arm64 $LLVM_TOOLS DTC_EXT=/usr/bin/dtc -j"$(nproc)" Image.gz-dtb
