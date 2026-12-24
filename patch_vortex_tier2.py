@@ -1,23 +1,126 @@
 #!/usr/bin/env python3
 """
-Vortex Tier 2 DTS/EAS/devfreq tweaks for onclite (SDM632).
+Vortex Tier 2 + allcore-max DTS/EAS/devfreq/PLL tweaks for onclite (SDM632).
 
-1. Fix 1996200 -> 1996800 typo in qcom,cpufreq-table-4 (sdm632.dtsi).
-2. Extend mincpubw-cpufreq & cci-cpufreq cpu-to-dev-map-4 (sdm632.dtsi).
-3. Extend EAS energy-costs (CPU_COST_1 / CLUSTER_COST_1) in sdm632-cpu.dtsi
-   for 2150400 and 2208000 kHz on high/max profiles.
+1. Lift apcs_c1_pll (and apcs_c0_pll on allcore-max) max_rate and
+   VDD_MX_FMAX_MAP2 from 2016000000UL -> 2208000000UL in clock-cpu-sdm632.c.
+2. Fix 1996200 -> 1996800 typo in qcom,cpufreq-table-4 (sdm632.dtsi).
+3. Extend mincpubw-cpufreq & cci-cpufreq maps (sdm632.dtsi).
+4. Extend EAS energy-costs (sdm632-cpu.dtsi) for 2150400 & 2208000 kHz.
+5. On allcore-max: also extend c0 OPP tables, qcom,cpufreq-table-0,
+   apc0_pwrcl_vreg CPR corners (7 -> 9, ceiling 1.10 V), and COST_0 tables.
 """
 
 from __future__ import annotations
 
 import argparse
+import re
 from pathlib import Path
 
 DTS = "arch/arm64/boot/dts/qcom/sdm632.dtsi"
 CPU_DTS = "arch/arm64/boot/dts/qcom/sdm632-cpu.dtsi"
+REG_DTS = "arch/arm64/boot/dts/qcom/sdm632-regulator.dtsi"
+CLK_SDM632 = "drivers/clk/msm/clock-cpu-sdm632.c"
 
 
-def patch_sdm632_dtsi(path: Path, is_oc_2208: bool) -> list[str]:
+def prop_pattern(name: str) -> re.Pattern:
+    return re.compile(rf"({re.escape(name)}\s*=\s*)((?:<[^>]*>\s*,?\s*)+);", re.S)
+
+
+def add_pairs(text: str, name: str, pairs: list[tuple[int, int]]) -> tuple[str, bool]:
+    m = prop_pattern(name).search(text)
+    if not m:
+        raise RuntimeError(f"property not found: {name}")
+    body = m.group(2)
+    found = {(int(a), int(b)) for a, b in re.findall(r"<\s*(\d+)\s+(\d+)\s*>", body)}
+    added = [p for p in pairs if p not in found]
+    if not added:
+        return text, False
+    body_new = body.rstrip()
+    if not body_new.endswith(","):
+        body_new += ","
+    body_new += " " + ", ".join(f"<{a} {b}>" for a, b in added)
+    return text[: m.start(2)] + body_new + text[m.end(2) :], True
+
+
+def add_values(text: str, name: str, values: list[int]) -> tuple[str, bool]:
+    m = prop_pattern(name).search(text)
+    if not m:
+        raise RuntimeError(f"property not found: {name}")
+    body = m.group(2)
+    found = {int(v) for v in re.findall(r"<\s*(\d+)\s*>", body)}
+    added = [v for v in values if v not in found]
+    if not added:
+        return text, False
+    body_new = body.rstrip()
+    if not body_new.endswith(","):
+        body_new += ","
+    body_new += " " + ", ".join(f"<{v}>" for v in added)
+    return text[: m.start(2)] + body_new + text[m.end(2) :], True
+
+
+def append_array(text: str, name: str, values: list[int]) -> str:
+    m = prop_pattern(name).search(text)
+    if not m:
+        raise RuntimeError(f"property not found: {name}")
+    body = m.group(2)
+    inner = re.search(r"<([^>]*)>", body, re.S)
+    if not inner:
+        raise RuntimeError(f"malformed array: {name}")
+    new = inner.group(1).rstrip() + " " + " ".join(str(v) for v in values)
+    body_new = body[: inner.start(1)] + new + body[inner.end(1) :]
+    return text[: m.start(2)] + body_new + text[m.end(2) :]
+
+
+def node_block(text: str, label: str) -> tuple[int, int]:
+    start = text.find(label)
+    if start < 0:
+        raise RuntimeError(f"node not found: {label}")
+    brace = text.find("{", start)
+    depth = 0
+    for i in range(brace, len(text)):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return start, i + 1
+    raise RuntimeError(f"unbalanced braces in {label}")
+
+
+def patch_clock_sdm632(path: Path, is_oc_2208: bool, allcore: bool) -> list[str]:
+    if not is_oc_2208:
+        return []
+    text = path.read_text(encoding="utf-8")
+    changes: list[str] = []
+
+    def lift_pll(src: str, symbol: str) -> tuple[str, int]:
+        pos = src.find(f"static struct pll_clk {symbol}")
+        if pos < 0:
+            raise RuntimeError(f"PLL not found: {symbol}")
+        end = src.find("};", pos)
+        if end < 0:
+            raise RuntimeError(f"PLL end not found: {symbol}")
+        blk = src[pos:end]
+        n = blk.count("2016000000UL")
+        if n == 0:
+            return src, 0
+        blk = blk.replace("2016000000UL", "2208000000UL")
+        return src[:pos] + blk + src[end:], n
+
+    text, n1 = lift_pll(text, "apcs_c1_pll")
+    if n1:
+        changes.append(f"clock-cpu-sdm632.c: apcs_c1_pll 2016->2208 MHz ({n1} sites)")
+    if allcore:
+        text, n0 = lift_pll(text, "apcs_c0_pll")
+        if n0:
+            changes.append(f"clock-cpu-sdm632.c: apcs_c0_pll 2016->2208 MHz ({n0} sites)")
+
+    path.write_text(text, encoding="utf-8")
+    return changes
+
+
+def patch_sdm632_dtsi(path: Path, is_oc_2208: bool, allcore: bool) -> list[str]:
     text = path.read_text(encoding="utf-8")
     changes: list[str] = []
 
@@ -43,28 +146,98 @@ def patch_sdm632_dtsi(path: Path, is_oc_2208: bool) -> list[str]:
             text = text.replace(old_cci, new_cci, 1)
             changes.append("sdm632.dtsi: extended cci cpu-to-dev-map-4 to 2208 MHz")
 
+    if allcore:
+        c0_pairs = [(2150400000, 8), (2208000000, 9)]
+        for prop in ("qcom,speed0-bin-v0-c0", "qcom,speed2-bin-v0-c0", "qcom,speed6-bin-v0-c0"):
+            text, changed = add_pairs(text, prop, c0_pairs)
+            if changed:
+                changes.append(f"sdm632.dtsi: {prop} += {c0_pairs}")
+        text, changed = add_values(text, "qcom,cpufreq-table-0", [2150400, 2208000])
+        if changed:
+            changes.append("sdm632.dtsi: qcom,cpufreq-table-0 += [2150400, 2208000]")
+
+        old_bw0 = "< 1804800 5859>;"
+        new_bw0 = "< 1804800 5859>,\n\t\t\t\t< 2150400 5859>,\n\t\t\t\t< 2208000 5859>;"
+        if old_bw0 in text and "< 2150400 5859>" not in text:
+            text = text.replace(old_bw0, new_bw0, 1)
+            changes.append("sdm632.dtsi: extended mincpubw cpu-to-dev-map-0 to 2208 MHz")
+
+        old_cci0 = "< 1670400 787200>;      /* TURBO */"
+        new_cci0 = (
+            "< 1670400 787200>,      /* TURBO */\n"
+            "\t\t\t\t< 1804800 787200>,\n"
+            "\t\t\t\t< 2150400 787200>,\n"
+            "\t\t\t\t< 2208000 787200>;"
+        )
+        if old_cci0 in text and "< 2150400 787200>" not in text:
+            text = text.replace(old_cci0, new_cci0, 1)
+            changes.append("sdm632.dtsi: extended cci cpu-to-dev-map-0 to 2208 MHz")
+
     path.write_text(text, encoding="utf-8")
     return changes
 
 
-def patch_sdm632_cpu_dtsi(path: Path, is_oc_2208: bool) -> list[str]:
+def patch_apc0_cpr(path: Path, allcore: bool) -> list[str]:
+    if not allcore:
+        return []
+    text = path.read_text(encoding="utf-8")
+    start, end = node_block(text, "apc0_pwrcl_vreg")
+    blk = text[start:end]
+
+    blk = re.sub(r"(regulator-max-microvolt\s*=\s*<)7(>;)", r"\g<1>9\g<2>", blk, count=1)
+    blk = re.sub(r"(qcom,cpr-corners\s*=\s*<)7(>;)", r"\g<1>9\g<2>", blk, count=1)
+    blk = re.sub(r"(qcom,cpr-corner-fmax-map\s*=\s*<)[^>]*(>;)", r"\g<1>1 3 4 9\g<2>", blk, count=1)
+    for name, vals in (
+        ("qcom,cpr-voltage-ceiling", [1100000, 1100000]),
+        ("qcom,cpr-voltage-floor", [500000, 500000]),
+        ("qcom,cpr-floor-to-ceiling-max-range", [50000, 50000]),
+        ("qcom,mem-acc-voltage", [3, 3]),
+        ("qcom,corner-frequencies", [2150400000, 2208000000]),
+    ):
+        blk = append_array(blk, name, vals)
+
+    path.write_text(text[:start] + blk + text[end:], encoding="utf-8")
+    return ["sdm632-regulator.dtsi: apc0_pwrcl_vreg 7 -> 9 corners (ceiling 1100 mV)"]
+
+
+def patch_sdm632_cpu_dtsi(path: Path, is_oc_2208: bool, allcore: bool) -> list[str]:
     if not is_oc_2208:
         return []
-
     text = path.read_text(encoding="utf-8")
     changes: list[str] = []
 
-    old_cpu1 = "2016000\t6688"
-    new_cpu1 = "2016000\t6688\n\t\t\t\t2150400\t7610\n\t\t\t\t2208000\t8025"
-    if old_cpu1 in text and "2150400\t7610" not in text:
-        text = text.replace(old_cpu1, new_cpu1, 1)
+    if "2016000\t6688" in text and "2150400\t7610" not in text:
+        text = text.replace(
+            "2016000\t6688",
+            "2016000\t6688\n\t\t\t\t2150400\t7610\n\t\t\t\t2208000\t8025",
+            1,
+        )
         changes.append("sdm632-cpu.dtsi: extended CPU_COST_1 to 2150.4 / 2208.0 MHz")
 
-    old_cl1 = "2016000\t377"
-    new_cl1 = "2016000\t377\n\t\t\t\t2150400\t429\n\t\t\t\t2208000\t452"
-    if old_cl1 in text and "2150400\t429" not in text:
-        text = text.replace(old_cl1, new_cl1, 1)
+    if "2016000\t377" in text and "2150400\t429" not in text:
+        text = text.replace(
+            "2016000\t377",
+            "2016000\t377\n\t\t\t\t2150400\t429\n\t\t\t\t2208000\t452",
+            1,
+        )
         changes.append("sdm632-cpu.dtsi: extended CLUSTER_COST_1 to 2150.4 / 2208.0 MHz")
+
+    if allcore:
+        if "1804800\t194" in text and "2150400\t292" not in text:
+            text = text.replace(
+                "1804800\t194",
+                "1804800\t194\n\t\t\t\t2150400\t292\n\t\t\t\t2208000\t308",
+                1,
+            )
+            changes.append("sdm632-cpu.dtsi: extended CPU_COST_0 to 2150.4 / 2208.0 MHz")
+
+        if "1804800\t54" in text and "2150400\t79" not in text:
+            text = text.replace(
+                "1804800\t54",
+                "1804800\t54\n\t\t\t\t2150400\t79\n\t\t\t\t2208000\t83",
+                1,
+            )
+            changes.append("sdm632-cpu.dtsi: extended CLUSTER_COST_0 to 2150.4 / 2208.0 MHz")
 
     path.write_text(text, encoding="utf-8")
     return changes
@@ -76,15 +249,18 @@ def main() -> None:
     ap.add_argument("--level", required=True)
     args = ap.parse_args()
 
-    is_oc_2208 = args.level in {"high", "max", "extreme", "extreme-v"}
-    changes = []
-    changes += patch_sdm632_dtsi(args.kernel / DTS, is_oc_2208)
-    changes += patch_sdm632_cpu_dtsi(args.kernel / CPU_DTS, is_oc_2208)
+    allcore = args.level == "allcore-max"
+    is_oc_2208 = args.level in {"high", "max", "extreme", "extreme-v", "allcore-max"}
 
-    if changes:
-        for c in changes:
-            print(f"[tier2] {c}")
-    else:
+    changes: list[str] = []
+    changes += patch_clock_sdm632(args.kernel / CLK_SDM632, is_oc_2208, allcore)
+    changes += patch_sdm632_dtsi(args.kernel / DTS, is_oc_2208, allcore)
+    changes += patch_apc0_cpr(args.kernel / REG_DTS, allcore)
+    changes += patch_sdm632_cpu_dtsi(args.kernel / CPU_DTS, is_oc_2208, allcore)
+
+    for c in changes:
+        print(f"[tier2] {c}")
+    if not changes:
         print(f"[tier2] no changes for level={args.level}")
 
 

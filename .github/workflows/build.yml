@@ -10,6 +10,7 @@ on:
         type: choice
         options:
           - max
+          - allcore-max
           - high
           - safe
           - mild
@@ -68,7 +69,9 @@ jobs:
 
       - name: Apply overclock patches
         run: |
-          python3 apply_oc.py kernel --level "${{ inputs.level }}"
+          OC_LVL="${{ inputs.level }}"
+          if [ "$OC_LVL" = "allcore-max" ]; then OC_LVL="max"; fi
+          python3 apply_oc.py kernel --level "$OC_LVL"
           python3 patch_vortex_tier2.py kernel --level "${{ inputs.level }}"
 
       - name: Fetch AOSP Clang r563880c
