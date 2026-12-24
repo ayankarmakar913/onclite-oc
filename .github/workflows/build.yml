@@ -39,9 +39,28 @@ jobs:
 
       - name: Clone LineageOS 23.2 kernel (hadad)
         run: |
-          git clone --depth 1 --single-branch \
-            -b lineage-23.2 \
-            https://codeberg.org/hadad/android_kernel_xiaomi_onclite.git kernel
+          CLONE_OK=0
+          for i in 1 2 3; do
+            echo "Clone attempt $i..."
+            rm -rf kernel
+            if timeout 180 git clone --depth 1 --single-branch \
+              -b lineage-23.2 \
+              https://codeberg.org/hadad/android_kernel_xiaomi_onclite.git kernel; then
+              CLONE_OK=1
+              break
+            fi
+            sleep 10
+          done
+          if [ "$CLONE_OK" != "1" ]; then
+            echo "Falling back to Codeberg tarball..."
+            rm -rf kernel kernel.tar.gz
+            curl -fL --retry 5 --retry-delay 10 --retry-all-errors \
+              -o kernel.tar.gz \
+              https://codeberg.org/hadad/android_kernel_xiaomi_onclite/archive/lineage-23.2.tar.gz
+            mkdir -p kernel
+            tar -xzf kernel.tar.gz --strip-components=1 -C kernel
+            rm -f kernel.tar.gz
+          fi
 
       - name: Integrate BakaSU + SUSFS 4.9 (JackA1ltman)
         run: |
