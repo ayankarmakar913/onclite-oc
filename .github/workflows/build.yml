@@ -4,18 +4,16 @@ on:
   workflow_dispatch:
     inputs:
       level:
-        description: "safe = 2.016 GHz + GPU 725 | high = 2.208 GHz + GPU 800 | max = 2.208 GHz @1.10V + GPU 825"
+        description: "all = build all 4 stages in parallel | or pick a single stage"
         required: true
-        default: max
+        default: all
         type: choice
         options:
-          - max
-          - allcore-max
-          - high
-          - safe
-          - mild
-          - extreme
-          - extreme-v
+          - all
+          - stage1-safe
+          - stage2-high
+          - stage3-max
+          - stage4-ultra
       boot_url:
         description: "optional: direct URL to a stock boot.img (or ROM zip). When set, the run also produces a repacked boot .img"
         required: false
@@ -25,6 +23,15 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        profile:
+          - stage1-safe
+          - stage2-high
+          - stage3-max
+          - stage4-ultra
+    if: inputs.level == 'all' || inputs.level == matrix.profile
 
     steps:
       - name: Checkout patcher
@@ -69,10 +76,15 @@ jobs:
 
       - name: Apply overclock patches
         run: |
-          OC_LVL="${{ inputs.level }}"
-          if [ "$OC_LVL" = "allcore-max" ]; then OC_LVL="max"; fi
+          case "${{ matrix.profile }}" in
+            stage1-safe)  OC_LVL="safe" ;;
+            stage2-high)  OC_LVL="high" ;;
+            stage3-max)   OC_LVL="max" ;;
+            stage4-ultra) OC_LVL="max" ;;
+            *)            OC_LVL="${{ matrix.profile }}" ;;
+          esac
           python3 apply_oc.py kernel --level "$OC_LVL"
-          python3 patch_vortex_tier2.py kernel --level "${{ inputs.level }}"
+          python3 patch_vortex_tier2.py kernel --level "${{ matrix.profile }}"
 
       - name: Fetch AOSP Clang r563880c
         run: |
@@ -178,8 +190,8 @@ jobs:
           git clone --depth 1 https://github.com/osm0sis/AnyKernel3.git ak3
           cp anykernel.sh ak3/anykernel.sh
           cp kernel/out/arch/arm64/boot/Image.gz-dtb ak3/Image.gz-dtb
-          ( cd ak3 && zip -r9 "../vortex-oc-${{ inputs.level }}.zip" . -x ".git/*" "README.md" "*.zip" )
-          ls -lh "vortex-oc-${{ inputs.level }}.zip"
+          ( cd ak3 && zip -r9 "../vortex-kernel-${{ matrix.profile }}.zip" . -x ".git/*" "README.md" "*.zip" )
+          ls -lh "vortex-kernel-${{ matrix.profile }}.zip"
 
       - name: Fetch stock boot image
         if: inputs.boot_url != ''
@@ -193,27 +205,27 @@ jobs:
           python3 repack_boot.py \
             boot-source \
             kernel/out/arch/arm64/boot/Image.gz-dtb \
-            "boot-vortex-oc-${{ inputs.level }}.img"
-          ls -lh "boot-vortex-oc-${{ inputs.level }}.img"
+            "boot-vortex-kernel-${{ matrix.profile }}.img"
+          ls -lh "boot-vortex-kernel-${{ matrix.profile }}.img"
 
       - name: Upload AnyKernel3 zip
         uses: actions/upload-artifact@v4
         with:
-          name: vortex-oc-${{ inputs.level }}-zip
-          path: vortex-oc-${{ inputs.level }}.zip
+          name: vortex-kernel-${{ matrix.profile }}-zip
+          path: vortex-kernel-${{ matrix.profile }}.zip
           if-no-files-found: error
 
       - name: Upload boot image
         if: inputs.boot_url != ''
         uses: actions/upload-artifact@v4
         with:
-          name: boot-vortex-oc-${{ inputs.level }}
-          path: boot-vortex-oc-${{ inputs.level }}.img
+          name: boot-vortex-kernel-${{ matrix.profile }}
+          path: boot-vortex-kernel-${{ matrix.profile }}.img
           if-no-files-found: error
 
       - name: Upload raw kernel
         uses: actions/upload-artifact@v4
         with:
-          name: Image.gz-dtb-${{ inputs.level }}
+          name: Image.gz-dtb-${{ matrix.profile }}
           path: kernel/out/arch/arm64/boot/Image.gz-dtb
           if-no-files-found: error
