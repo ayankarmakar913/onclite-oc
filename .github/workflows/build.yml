@@ -70,7 +70,16 @@ jobs:
 
           (
             cd kernel
-            curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/${KSU_PIN}/kernel/setup.sh" | bash -s "$KSU_PIN"
+            for attempt in 1 2 3 4 5; do
+              if curl -fsSL --retry 3 --retry-delay 3 "https://raw.githubusercontent.com/Baka-SU/BakaSU/${KSU_PIN}/kernel/setup.sh" -o /tmp/ksu_setup.sh && head -n 1 /tmp/ksu_setup.sh | grep -q '^#!/'; then
+                break
+              fi
+              echo "BakaSU setup.sh fetch attempt $attempt failed, retrying..."
+              sleep 5
+            done
+            head -n 1 /tmp/ksu_setup.sh | grep -q '^#!/'
+            bash /tmp/ksu_setup.sh "$KSU_PIN"
+            rm -f /tmp/ksu_setup.sh
             [ "$(git -C KernelSU rev-parse HEAD)" = "$KSU_PIN" ]
             patch -p1 --fuzz=3 < ../susfs_src/Patches/Patch/susfs_patch_to_4.9.patch || true
           )
@@ -85,7 +94,16 @@ jobs:
         run: |
           (
             cd kernel
-            curl -LSs "https://raw.githubusercontent.com/maxsteeel/nomount/master/kernel/setup.sh" | bash -s master
+            for attempt in 1 2 3 4 5; do
+              if curl -fsSL --retry 3 --retry-delay 3 "https://raw.githubusercontent.com/maxsteeel/nomount/master/kernel/setup.sh" -o /tmp/nomount_setup.sh && head -n 1 /tmp/nomount_setup.sh | grep -q '^#!/'; then
+                break
+              fi
+              echo "NoMount setup.sh fetch attempt $attempt failed, retrying..."
+              sleep 5
+            done
+            head -n 1 /tmp/nomount_setup.sh | grep -q '^#!/'
+            bash /tmp/nomount_setup.sh master
+            rm -f /tmp/nomount_setup.sh
           )
 
       - name: Apply overclock patches

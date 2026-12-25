@@ -139,7 +139,8 @@ static unsigned int idlecount;
 int adreno_idler(struct devfreq_dev_status stats, struct devfreq *devfreq,
 		 unsigned long *freq)
 {
-	if (!adreno_idler_active)
+	if (!adreno_idler_active || !devfreq || !devfreq->profile ||
+	    !devfreq->profile->freq_table || !devfreq->profile->max_state)
 		return 0;
 
 	if (stats.busy_time < idleworkload) {
@@ -738,7 +739,7 @@ def patch_adreno_idler(root: Path) -> list[str]:
             "\nconfig ADRENO_IDLER\n"
             "\tbool \"Adreno Idler\"\n"
             "\tdefault y\n"
-            "\tdepends on DEVFREQ_GOV_MSM_ADRENO_TZ\n"
+            "\tdepends on DEVFREQ_GOV_QCOM_ADRENO_TZ\n"
             "\thelp\n"
             "\t  Drops Adreno GPU frequency to idle faster.\n"
         )
