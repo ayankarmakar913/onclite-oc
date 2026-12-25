@@ -1,16 +1,12 @@
 #!/usr/bin/env python3
 """
-Vortex Tier 2 + stage matrix DTS/EAS/devfreq/PLL tweaks for onclite (SDM632).
+Vortex Tier 2 + 4-profile DTS/EAS/devfreq/PLL tweaks for onclite (SDM632).
 
 Profiles:
-  stage1-safe  (base=safe): c0 1.8048 GHz, c1 2.016 GHz, GPU 725 MHz (stock V)
-  stage2-high  (base=high): c0 1.8048 GHz, c1 2.208 GHz, GPU 800 MHz (1.065 V CPU)
-  stage3-max   (base=max):  c0 1.8048 GHz, c1 2.208 GHz, GPU 825 MHz (1.10 V CPU / 800 mV GPU)
-  stage4-ultra (base=max):  c0 2.016 GHz,  c1 2.208 GHz, GPU 825 MHz (1.10 V both CPU / 800 mV GPU)
-
-Key fix: lifts apcs_c1_pll.max_rate and VDD_MX_FMAX_MAP2 in clock-cpu-sdm632.c
-from 2016000000UL -> 2208000000UL so qcom-cpufreq.c's clk_round_rate() stops
-clamping 2150.4 / 2208.0 MHz back down to 2016 MHz.
+  safe  (base=safe): c0 1.8048 GHz (stock), c1 2.016 GHz, GPU 725 MHz (stock V)
+  high  (base=high): c0 1.8048 GHz (stock), c1 2.208 GHz, GPU 800 MHz (1.065 V big / stock little)
+  max   (base=max):  c0 2.016 GHz,          c1 2.208 GHz, GPU 825 MHz (1.10 V big / stock little / 800 mV GPU)
+  ultra (base=max):  c0 2.208 GHz,          c1 2.208 GHz, GPU 825 MHz (1.10 V both CPU / 800 mV GPU)
 """
 
 from __future__ import annotations
@@ -124,7 +120,7 @@ def patch_clock_sdm632(path: Path, c1_2208: bool, c0_2208: bool) -> list[str]:
     return changes
 
 
-def patch_sdm632_dtsi(path: Path, c1_2208: bool, c0_2016: bool) -> list[str]:
+def patch_sdm632_dtsi(path: Path, c1_2208: bool, c0_mode: str) -> list[str]:
     text = path.read_text(encoding="utf-8")
     changes: list[str] = []
 
@@ -150,61 +146,104 @@ def patch_sdm632_dtsi(path: Path, c1_2208: bool, c0_2016: bool) -> list[str]:
             text = text.replace(old_cci, new_cci, 1)
             changes.append("sdm632.dtsi: extended cci cpu-to-dev-map-4 to 2208 MHz")
 
-    if c0_2016:
+    if c0_mode == "2016":
         c0_pairs = [(2016000000, 8)]
-        for prop in ("qcom,speed0-bin-v0-c0", "qcom,speed2-bin-v0-c0", "qcom,speed6-bin-v0-c0"):
-            text, changed = add_pairs(text, prop, c0_pairs)
-            if changed:
-                changes.append(f"sdm632.dtsi: {prop} += {c0_pairs}")
-        text, changed = add_values(text, "qcom,cpufreq-table-0", [2016000])
-        if changed:
-            changes.append("sdm632.dtsi: qcom,cpufreq-table-0 += [2016000]")
-
-        old_bw0 = "< 1804800 5859>;"
-        new_bw0 = "< 1804800 5859>,\n\t\t\t\t< 2016000 5859>;"
-        if old_bw0 in text and "< 2016000 5859>" not in text:
-            text = text.replace(old_bw0, new_bw0, 1)
-            changes.append("sdm632.dtsi: extended mincpubw cpu-to-dev-map-0 to 2016 MHz")
-
-        old_cci0 = "< 1670400 787200>;      /* TURBO */"
-        new_cci0 = (
+        c0_khz = [2016000]
+        bw0_extra = "< 1804800 5859>,\n\t\t\t\t< 2016000 5859>;"
+        cci0_extra = (
             "< 1670400 787200>,      /* TURBO */\n"
             "\t\t\t\t< 1804800 787200>,\n"
             "\t\t\t\t< 2016000 787200>;"
         )
-        if old_cci0 in text and "< 2016000 787200>" not in text:
-            text = text.replace(old_cci0, new_cci0, 1)
-            changes.append("sdm632.dtsi: extended cci cpu-to-dev-map-0 to 2016 MHz")
+    elif c0_mode == "2208":
+        c0_pairs = [(2150400000, 8), (2208000000, 9)]
+        c0_khz = [2150400, 2208000]
+        bw0_extra = (
+            "< 1804800 5859>,\n"
+            "\t\t\t\t< 2150400 5859>,\n"
+            "\t\t\t\t< 2208000 5859>;"
+        )
+        cci0_extra = (
+            "< 1670400 787200>,      /* TURBO */\n"
+            "\t\t\t\t< 1804800 787200>,\n"
+            "\t\t\t\t< 2150400 787200>,\n"
+            "\t\t\t\t< 2208000 787200>;"
+        )
+    else:
+        c0_pairs = []
+        c0_khz = []
+        bw0_extra = ""
+        cci0_extra = ""
+
+    if c0_pairs:
+        for prop in ("qcom,speed0-bin-v0-c0", "qcom,speed2-bin-v0-c0", "qcom,speed6-bin-v0-c0"):
+            text, changed = add_pairs(text, prop, c0_pairs)
+            if changed:
+                changes.append(f"sdm632.dtsi: {prop} += {c0_pairs}")
+        text, changed = add_values(text, "qcom,cpufreq-table-0", c0_khz)
+        if changed:
+            changes.append(f"sdm632.dtsi: qcom,cpufreq-table-0 += {c0_khz}")
+
+        old_bw0 = "< 1804800 5859>;"
+        if old_bw0 in text and bw0_extra:
+            text = text.replace(old_bw0, bw0_extra, 1)
+            changes.append(f"sdm632.dtsi: extended mincpubw cpu-to-dev-map-0 to {c0_mode} MHz")
+
+        old_cci0 = "< 1670400 787200>;      /* TURBO */"
+        if old_cci0 in text and cci0_extra:
+            text = text.replace(old_cci0, cci0_extra, 1)
+            changes.append(f"sdm632.dtsi: extended cci cpu-to-dev-map-0 to {c0_mode} MHz")
 
     path.write_text(text, encoding="utf-8")
     return changes
 
 
-def patch_apc0_cpr(path: Path, c0_2016: bool) -> list[str]:
-    if not c0_2016:
+def patch_apc0_cpr(path: Path, c0_mode: str) -> list[str]:
+    if c0_mode == "stock":
         return []
     text = path.read_text(encoding="utf-8")
     start, end = node_block(text, "apc0_pwrcl_vreg")
     blk = text[start:end]
 
-    blk = re.sub(r"(regulator-max-microvolt\s*=\s*<)7(>;)", r"\g<1>8\g<2>", blk, count=1)
-    blk = re.sub(r"(qcom,cpr-corners\s*=\s*<)7(>;)", r"\g<1>8\g<2>", blk, count=1)
-    blk = re.sub(r"(qcom,cpr-corner-fmax-map\s*=\s*<)[^>]*(>;)", r"\g<1>1 3 4 8\g<2>", blk, count=1)
+    if c0_mode == "2016":
+        new_max = "8"
+        fmax_map = "1 3 4 8"
+        ceilings = [1065000]  # stock little ceiling
+        floors = [500000]
+        ranges = [50000]
+        mem_acc = [3]
+        freqs = [2016000000]
+        desc = "7 -> 8 corners (2016 MHz @ 1065 mV stock ceiling)"
+    elif c0_mode == "2208":
+        new_max = "9"
+        fmax_map = "1 3 4 9"
+        ceilings = [1100000, 1100000]
+        floors = [500000, 500000]
+        ranges = [50000, 50000]
+        mem_acc = [3, 3]
+        freqs = [2150400000, 2208000000]
+        desc = "7 -> 9 corners (2150.4/2208 MHz @ 1100 mV ceiling)"
+    else:
+        return []
+
+    blk = re.sub(r"(regulator-max-microvolt\s*=\s*<)7(>;)", rf"\g<1>{new_max}\g<2>", blk, count=1)
+    blk = re.sub(r"(qcom,cpr-corners\s*=\s*<)7(>;)", rf"\g<1>{new_max}\g<2>", blk, count=1)
+    blk = re.sub(r"(qcom,cpr-corner-fmax-map\s*=\s*<)[^>]*(>;)", rf"\g<1>{fmax_map}\g<2>", blk, count=1)
     for name, vals in (
-        ("qcom,cpr-voltage-ceiling", [1100000]),
-        ("qcom,cpr-voltage-floor", [500000]),
-        ("qcom,cpr-floor-to-ceiling-max-range", [50000]),
-        ("qcom,mem-acc-voltage", [3]),
-        ("qcom,corner-frequencies", [2016000000]),
+        ("qcom,cpr-voltage-ceiling", ceilings),
+        ("qcom,cpr-voltage-floor", floors),
+        ("qcom,cpr-floor-to-ceiling-max-range", ranges),
+        ("qcom,mem-acc-voltage", mem_acc),
+        ("qcom,corner-frequencies", freqs),
     ):
         blk = append_array(blk, name, vals)
 
     path.write_text(text[:start] + blk + text[end:], encoding="utf-8")
-    return ["sdm632-regulator.dtsi: apc0_pwrcl_vreg 7 -> 8 corners (2016 MHz @ 1100 mV)"]
+    return [f"sdm632-regulator.dtsi: apc0_pwrcl_vreg {desc}"]
 
 
-def patch_sdm632_cpu_dtsi(path: Path, c1_2208: bool, c0_2016: bool) -> list[str]:
-    if not c1_2208 and not c0_2016:
+def patch_sdm632_cpu_dtsi(path: Path, c1_2208: bool, c0_mode: str) -> list[str]:
+    if not c1_2208 and c0_mode == "stock":
         return []
     text = path.read_text(encoding="utf-8")
     changes: list[str] = []
@@ -226,7 +265,7 @@ def patch_sdm632_cpu_dtsi(path: Path, c1_2208: bool, c0_2016: bool) -> list[str]
             )
             changes.append("sdm632-cpu.dtsi: extended CLUSTER_COST_1 to 2150.4 / 2208.0 MHz")
 
-    if c0_2016:
+    if c0_mode == "2016":
         if "1804800\t194" in text and "2016000\t256" not in text:
             text = text.replace(
                 "1804800\t194",
@@ -234,7 +273,6 @@ def patch_sdm632_cpu_dtsi(path: Path, c1_2208: bool, c0_2016: bool) -> list[str]
                 1,
             )
             changes.append("sdm632-cpu.dtsi: extended CPU_COST_0 to 2016.0 MHz")
-
         if "1804800\t54" in text and "2016000\t70" not in text:
             text = text.replace(
                 "1804800\t54",
@@ -242,6 +280,21 @@ def patch_sdm632_cpu_dtsi(path: Path, c1_2208: bool, c0_2016: bool) -> list[str]
                 1,
             )
             changes.append("sdm632-cpu.dtsi: extended CLUSTER_COST_0 to 2016.0 MHz")
+    elif c0_mode == "2208":
+        if "1804800\t194" in text and "2150400\t292" not in text:
+            text = text.replace(
+                "1804800\t194",
+                "1804800\t194\n\t\t\t\t2150400\t292\n\t\t\t\t2208000\t308",
+                1,
+            )
+            changes.append("sdm632-cpu.dtsi: extended CPU_COST_0 to 2150.4 / 2208.0 MHz")
+        if "1804800\t54" in text and "2150400\t79" not in text:
+            text = text.replace(
+                "1804800\t54",
+                "1804800\t54\n\t\t\t\t2150400\t79\n\t\t\t\t2208000\t83",
+                1,
+            )
+            changes.append("sdm632-cpu.dtsi: extended CLUSTER_COST_0 to 2150.4 / 2208.0 MHz")
 
     path.write_text(text, encoding="utf-8")
     return changes
@@ -254,15 +307,24 @@ def main() -> None:
     args = ap.parse_args()
 
     lvl = args.level
-    c1_2208 = lvl in {"stage2-high", "stage3-max", "stage4-ultra", "high", "max", "extreme", "extreme-v"}
-    c0_2016 = lvl == "stage4-ultra"
-    c0_2208 = False  # stage4-ultra intentionally caps c0 at 2.016 GHz (per request note)
+    if lvl == "safe":
+        c1_2208, c0_mode = False, "stock"
+    elif lvl == "high":
+        c1_2208, c0_mode = True, "stock"
+    elif lvl == "max":
+        c1_2208, c0_mode = True, "2016"
+    elif lvl == "ultra":
+        c1_2208, c0_mode = True, "2208"
+    else:
+        raise ValueError(f"unknown profile: {lvl}")
+
+    c0_2208 = c0_mode == "2208"
 
     changes: list[str] = []
     changes += patch_clock_sdm632(args.kernel / CLK_SDM632, c1_2208, c0_2208)
-    changes += patch_sdm632_dtsi(args.kernel / DTS, c1_2208, c0_2016)
-    changes += patch_apc0_cpr(args.kernel / REG_DTS, c0_2016)
-    changes += patch_sdm632_cpu_dtsi(args.kernel / CPU_DTS, c1_2208, c0_2016)
+    changes += patch_sdm632_dtsi(args.kernel / DTS, c1_2208, c0_mode)
+    changes += patch_apc0_cpr(args.kernel / REG_DTS, c0_mode)
+    changes += patch_sdm632_cpu_dtsi(args.kernel / CPU_DTS, c1_2208, c0_mode)
 
     for c in changes:
         print(f"[tier2] {c}")

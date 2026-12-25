@@ -4,16 +4,16 @@ on:
   workflow_dispatch:
     inputs:
       level:
-        description: "all = build all 4 stages in parallel | or pick a single stage"
+        description: "all = build safe, high, max, ultra in parallel | or pick one"
         required: true
         default: all
         type: choice
         options:
           - all
-          - stage1-safe
-          - stage2-high
-          - stage3-max
-          - stage4-ultra
+          - safe
+          - high
+          - max
+          - ultra
       boot_url:
         description: "optional: direct URL to a stock boot.img (or ROM zip). When set, the run also produces a repacked boot .img"
         required: false
@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: ${{ fromJSON(inputs.level == 'all' && '["stage1-safe","stage2-high","stage3-max","stage4-ultra"]' || format('["{0}"]', inputs.level)) }}
+        profile: ${{ fromJSON(inputs.level == 'all' && '["safe","high","max","ultra"]' || format('["{0}"]', inputs.level)) }}
 
     steps:
       - name: Checkout patcher
@@ -72,11 +72,11 @@ jobs:
       - name: Apply overclock patches
         run: |
           case "${{ matrix.profile }}" in
-            stage1-safe)  OC_LVL="safe" ;;
-            stage2-high)  OC_LVL="high" ;;
-            stage3-max)   OC_LVL="max" ;;
-            stage4-ultra) OC_LVL="max" ;;
-            *)            OC_LVL="${{ matrix.profile }}" ;;
+            safe)  OC_LVL="safe" ;;
+            high)  OC_LVL="high" ;;
+            max)   OC_LVL="max" ;;
+            ultra) OC_LVL="max" ;;
+            *)     OC_LVL="${{ matrix.profile }}" ;;
           esac
           python3 apply_oc.py kernel --level "$OC_LVL"
           python3 patch_vortex_tier2.py kernel --level "${{ matrix.profile }}"
@@ -216,11 +216,4 @@ jobs:
         with:
           name: boot-vortex-kernel-${{ matrix.profile }}
           path: boot-vortex-kernel-${{ matrix.profile }}.img
-          if-no-files-found: error
-
-      - name: Upload raw kernel
-        uses: actions/upload-artifact@v4
-        with:
-          name: Image.gz-dtb-${{ matrix.profile }}
-          path: kernel/out/arch/arm64/boot/Image.gz-dtb
           if-no-files-found: error
