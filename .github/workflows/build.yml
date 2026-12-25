@@ -3,18 +3,6 @@ name: build-onclite-oc
 on:
   workflow_dispatch:
     inputs:
-      level:
-        description: "safe = 2.016 GHz + GPU 725 | high = 2.208 GHz + GPU 800 | max = 2.208 GHz @1.10V + GPU 825"
-        required: true
-        default: max
-        type: choice
-        options:
-          - max
-          - high
-          - safe
-          - mild
-          - extreme
-          - extreme-v
       boot_url:
         description: "optional: direct URL to a stock boot.img (or ROM zip). When set, the run also produces a repacked boot .img"
         required: false
@@ -24,6 +12,14 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        profile:
+          - safe
+          - high
+          - max
+          - ultra
 
     steps:
       - name: Checkout patcher
@@ -67,7 +63,16 @@ jobs:
           )
 
       - name: Apply overclock patches
-        run: python3 apply_oc.py kernel --level "${{ inputs.level }}"
+        run: |
+          case "${{ matrix.profile }}" in
+            safe)  OC_LVL="safe" ;;
+            high)  OC_LVL="high" ;;
+            max)   OC_LVL="max" ;;
+            ultra) OC_LVL="max" ;;
+            *)     OC_LVL="${{ matrix.profile }}" ;;
+          esac
+          python3 apply_oc.py kernel --level "$OC_LVL"
+          python3 patch_oc_tier2.py kernel --level "${{ matrix.profile }}"
 
       - name: Fetch AOSP Clang r563880c
         run: |
@@ -149,6 +154,10 @@ jobs:
             -e CONFIG_IP_SET -e CONFIG_IP_SET_HASH_IP -e CONFIG_IP_SET_HASH_NET -e CONFIG_NETFILTER_XT_SET \
             -e CONFIG_NETFILTER_NETLINK_QUEUE -e CONFIG_NETFILTER_NETLINK_LOG -e CONFIG_NETFILTER_XT_TARGET_NFLOG
 
+          # Disable CPUfreq switch profiler & sched debug overhead
+          kernel/scripts/config --file kernel/out/.config \
+            -d CONFIG_CPU_FREQ_STAT_DETAILS -d CONFIG_SCHED_DEBUG
+
           make -C kernel O=out ARCH=arm64 $LLVM_TOOLS DTC_EXT=/usr/bin/dtc olddefconfig
           make -C kernel O=out ARCH=arm64 $LLVM_TOOLS DTC_EXT=/usr/bin/dtc -j"$(nproc)" Image.gz-dtb
 
@@ -157,8 +166,8 @@ jobs:
           git clone --depth 1 https://github.com/osm0sis/AnyKernel3.git ak3
           cp anykernel.sh ak3/anykernel.sh
           cp kernel/out/arch/arm64/boot/Image.gz-dtb ak3/Image.gz-dtb
-          ( cd ak3 && zip -r9 "../hyperion-android13-${{ inputs.level }}.zip" . -x ".git/*" "README.md" "*.zip" )
-          ls -lh "hyperion-android13-${{ inputs.level }}.zip"
+          ( cd ak3 && zip -r9 "../hyperion-android13-${{ matrix.profile }}.zip" . -x ".git/*" "README.md" "*.zip" )
+          ls -lh "hyperion-android13-${{ matrix.profile }}.zip"
 
       - name: Fetch stock boot image
         if: inputs.boot_url != ''
@@ -172,27 +181,21 @@ jobs:
           python3 repack_boot.py \
             boot-source \
             kernel/out/arch/arm64/boot/Image.gz-dtb \
-            "boot-hyperion-android13-${{ inputs.level }}.img"
-          ls -lh "boot-hyperion-android13-${{ inputs.level }}.img"
+            "boot-hyperion-android13-${{ matrix.profile }}.img"
+          ls -lh "boot-hyperion-android13-${{ matrix.profile }}.img"
 
       - name: Upload AnyKernel3 zip
         uses: actions/upload-artifact@v4
         with:
-          name: hyperion-android13-${{ inputs.level }}-zip
-          path: hyperion-android13-${{ inputs.level }}.zip
+          name: hyperion-android13-${{ matrix.profile }}-zip
+          path: hyperion-android13-${{ matrix.profile }}.zip
           if-no-files-found: error
 
       - name: Upload boot image
         if: inputs.boot_url != ''
         uses: actions/upload-artifact@v4
         with:
-          name: boot-hyperion-android13-${{ inputs.level }}
-          path: boot-hyperion-android13-${{ inputs.level }}.img
+          name: boot-hyperion-android13-${{ matrix.profile }}
+          path: boot-hyperion-android13-${{ matrix.profile }}.img
           if-no-files-found: error
 
-      - name: Upload raw kernel
-        uses: actions/upload-artifact@v4
-        with:
-          name: Image.gz-dtb-${{ inputs.level }}
-          path: kernel/out/arch/arm64/boot/Image.gz-dtb
-          if-no-files-found: error
