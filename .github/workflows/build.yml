@@ -81,6 +81,13 @@ jobs:
             grep -E '^#define SUSFS_VERSION ' include/linux/susfs.h
           )
 
+      - name: Integrate NoMount
+        run: |
+          (
+            cd kernel
+            curl -LSs "https://raw.githubusercontent.com/maxsteeel/nomount/master/kernel/setup.sh" | bash -s master
+          )
+
       - name: Apply overclock patches
         run: |
           case "${{ matrix.profile }}" in
@@ -92,6 +99,7 @@ jobs:
           esac
           python3 apply_oc.py kernel --level "$OC_LVL"
           python3 patch_oc_tier2.py kernel --level "${{ matrix.profile }}"
+          python3 patch_vortex_tier3.py kernel
 
       - name: Fetch AOSP Clang r563880c
         run: |
@@ -172,6 +180,29 @@ jobs:
             -e CONFIG_NETFILTER_XT_MATCH_MARK -e CONFIG_NETFILTER_XT_TARGET_MARK \
             -e CONFIG_IP_SET -e CONFIG_IP_SET_HASH_IP -e CONFIG_IP_SET_HASH_NET -e CONFIG_NETFILTER_XT_SET \
             -e CONFIG_NETFILTER_NETLINK_QUEUE -e CONFIG_NETFILTER_NETLINK_LOG -e CONFIG_NETFILTER_XT_TARGET_NFLOG
+
+          # Vortex/Waffle feature set (filesystems, zRAM, governors, networking, USB, Tier 3, debug trim)
+          kernel/scripts/config --file kernel/out/.config \
+            -e CONFIG_EXFAT_FS -e CONFIG_F2FS_FS -e CONFIG_NTFS_FS -e CONFIG_NTFS_RW \
+            -e CONFIG_ISO9660_FS -e CONFIG_UDF_FS -e CONFIG_EXT4_FS_SECURITY \
+            -e CONFIG_SWAP -e CONFIG_ZRAM -e CONFIG_ZSMALLOC \
+            -e CONFIG_CRYPTO_LZ4 -e CONFIG_CRYPTO_LZ4HC -e CONFIG_CRYPTO_ZSTD \
+            -e CONFIG_CPU_FREQ_GOV_SCHEDUTIL -e CONFIG_CPU_FREQ_GOV_INTERACTIVE \
+            -e CONFIG_CPU_FREQ_GOV_PERFORMANCE -e CONFIG_CPU_FREQ_GOV_POWERSAVE \
+            -e CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL \
+            -e CONFIG_IOSCHED_CFQ -e CONFIG_IOSCHED_DEADLINE -e CONFIG_IOSCHED_NOOP -e CONFIG_IOSCHED_BFQ \
+            -e CONFIG_TCP_CONG_ADVANCED -e CONFIG_TCP_CONG_BBR -e CONFIG_TCP_CONG_WESTWOOD -e CONFIG_TCP_CONG_CUBIC \
+            -e CONFIG_DEFAULT_BBR -e CONFIG_NETFILTER_XT_TARGET_HL \
+            -e CONFIG_USB_CONFIGFS_F_HID \
+            -e CONFIG_WIREGUARD -e CONFIG_SQUASHFS -e CONFIG_JOYSTICK_XPAD -e CONFIG_USB_NET_RNDIS_HOST \
+            -e CONFIG_NOMOUNT \
+            -e CONFIG_CIFS -e CONFIG_NFS_FS -e CONFIG_USB_ACM -e CONFIG_INPUT_JOYDEV \
+            -e CONFIG_USB_NET_CDC_MBIM -e CONFIG_USB_NET_QMI_WWAN \
+            -e CONFIG_USB_NET_DM9601 -e CONFIG_USB_NET_SR9700 -e CONFIG_USB_NET_SMSC95XX \
+            -e CONFIG_TCP_CONG_HTCP \
+            -e CONFIG_ADRENO_IDLER -e CONFIG_MAC80211 -e CONFIG_CFG80211 \
+            -e CONFIG_KCAL_CTRL -e CONFIG_HFS_FS -e CONFIG_HFSPLUS_FS -e CONFIG_BTRFS_FS \
+            -d CONFIG_DEBUG_INFO -d CONFIG_SCHEDSTATS -d CONFIG_IPC_LOGGING -d CONFIG_PRINTK_TIME
 
           # Disable CPUfreq switch profiler & sched debug overhead
           kernel/scripts/config --file kernel/out/.config \
