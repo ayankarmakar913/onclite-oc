@@ -62,6 +62,13 @@ jobs:
             grep -E '^#define SUSFS_VERSION ' include/linux/susfs.h
           )
 
+      - name: Integrate NoMount
+        run: |
+          (
+            cd kernel
+            curl -LSs "https://raw.githubusercontent.com/maxsteeel/nomount/master/kernel/setup.sh" | bash -s master
+          )
+
       - name: Apply overclock patches
         run: |
           case "${{ matrix.profile }}" in
@@ -168,6 +175,7 @@ jobs:
             -e CONFIG_DEFAULT_BBR -e CONFIG_NETFILTER_XT_TARGET_HL \
             -e CONFIG_USB_CONFIGFS_F_HID \
             -e CONFIG_WIREGUARD -e CONFIG_SQUASHFS -e CONFIG_JOYSTICK_XPAD -e CONFIG_USB_NET_RNDIS_HOST \
+            -e CONFIG_NOMOUNT \
             -d CONFIG_DEBUG_INFO -d CONFIG_SCHEDSTATS -d CONFIG_IPC_LOGGING -d CONFIG_PRINTK_TIME \
             -d CONFIG_CPU_FREQ_STAT_DETAILS -d CONFIG_SCHED_DEBUG
 
