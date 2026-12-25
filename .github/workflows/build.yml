@@ -80,6 +80,7 @@ jobs:
           esac
           python3 apply_oc.py kernel --level "$OC_LVL"
           python3 patch_vortex_tier2.py kernel --level "${{ matrix.profile }}"
+          python3 patch_vortex_tier3.py kernel
 
       - name: Fetch AOSP Clang r563880c
         run: |
@@ -180,6 +181,7 @@ jobs:
             -e CONFIG_USB_NET_CDC_MBIM -e CONFIG_USB_NET_QMI_WWAN \
             -e CONFIG_USB_NET_DM9601 -e CONFIG_USB_NET_SR9700 -e CONFIG_USB_NET_SMSC95XX \
             -e CONFIG_TCP_CONG_HTCP \
+            -e CONFIG_ADRENO_IDLER -e CONFIG_MAC80211 -e CONFIG_CFG80211 \
             -d CONFIG_DEBUG_INFO -d CONFIG_SCHEDSTATS -d CONFIG_IPC_LOGGING -d CONFIG_PRINTK_TIME \
             -d CONFIG_CPU_FREQ_STAT_DETAILS -d CONFIG_SCHED_DEBUG
 
