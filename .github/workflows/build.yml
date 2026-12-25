@@ -3,17 +3,6 @@ name: build-onclite-oc
 on:
   workflow_dispatch:
     inputs:
-      level:
-        description: "all = build safe, high, max, ultra in parallel | or pick one"
-        required: true
-        default: all
-        type: choice
-        options:
-          - all
-          - safe
-          - high
-          - max
-          - ultra
       boot_url:
         description: "optional: direct URL to a stock boot.img (or ROM zip). When set, the run also produces a repacked boot .img"
         required: false
@@ -26,7 +15,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: ${{ fromJSON(inputs.level == 'all' && '["safe","high","max","ultra"]' || format('["{0}"]', inputs.level)) }}
+        profile:
+          - safe
+          - high
+          - max
+          - ultra
 
     steps:
       - name: Checkout patcher
