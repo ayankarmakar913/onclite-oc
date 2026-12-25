@@ -10,6 +10,7 @@ Vortex Tier 3 patches for onclite (waffle_kernel_xiaomi_onclite, Linux 4.9):
 from __future__ import annotations
 
 import argparse
+import re
 from pathlib import Path
 
 WAKEUP_C = "drivers/base/power/wakeup.c"
@@ -870,6 +871,22 @@ def patch_sound_control(root: Path) -> list[str]:
     return msgs
 
 
+def patch_fs_vmalloc(root: Path) -> list[str]:
+    msgs: list[str] = []
+    pat = re.compile(r"(__vmalloc\s*\([^;()]+,\s*[^;()]+),\s*PAGE_KERNEL\s*\)")
+    for sub in ("fs/btrfs", "fs/hfs", "fs/hfsplus"):
+        d = root / sub
+        if not d.is_dir():
+            continue
+        for f in sorted(d.glob("*.c")):
+            s = f.read_text(encoding="utf-8")
+            new_s, n = pat.subn(r"\1)", s)
+            if n:
+                f.write_text(new_s, encoding="utf-8")
+                msgs.append(f"[tier3] Fixed {n}x 3-arg __vmalloc in {sub}/{f.name}")
+    return msgs
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("kernel", type=Path)
@@ -881,6 +898,8 @@ def main() -> None:
     for m in patch_kcal(args.kernel):
         print(m)
     for m in patch_sound_control(args.kernel):
+        print(m)
+    for m in patch_fs_vmalloc(args.kernel):
         print(m)
 
 
