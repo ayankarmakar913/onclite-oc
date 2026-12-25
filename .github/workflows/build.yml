@@ -26,12 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile:
-          - stage1-safe
-          - stage2-high
-          - stage3-max
-          - stage4-ultra
-    if: inputs.level == 'all' || inputs.level == matrix.profile
+        profile: ${{ fromJSON(inputs.level == 'all' && '["stage1-safe","stage2-high","stage3-max","stage4-ultra"]' || format('["{0}"]', inputs.level)) }}
 
     steps:
       - name: Checkout patcher
