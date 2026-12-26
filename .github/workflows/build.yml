@@ -33,59 +33,11 @@ jobs:
             zip unzip python3 device-tree-compiler \
             binutils-aarch64-linux-gnu gcc-arm-linux-gnueabi
 
-      - name: Clone LineageOS 20 kernel
+      - name: Clone Hyperion kernel (lineage-20)
         run: |
           git clone --depth 1 --single-branch \
             -b lineage-20 \
-            https://github.com/LineageOS/android_kernel_xiaomi_onclite.git kernel
-
-      - name: Integrate BakaSU + SUSFS 4.9 (JackA1ltman)
-        run: |
-          KSU_PIN=5a0e8dd6cbfe62690d8060a3c3e98d35fe686eac
-          SUSFS_PIN=9cf4a5cf8598f4ed0cb4ecf3513702eaf0d32a4b
-
-          git init --quiet susfs_src
-          git -C susfs_src remote add origin https://github.com/JackA1ltman/NonGKI_Kernel_Build_2nd.git
-          git -C susfs_src fetch --quiet --depth 1 origin "$SUSFS_PIN"
-          git -C susfs_src checkout --quiet FETCH_HEAD
-
-          (
-            cd kernel
-            for attempt in 1 2 3 4 5; do
-              if curl -fsSL --retry 3 --retry-delay 3 "https://raw.githubusercontent.com/Baka-SU/BakaSU/${KSU_PIN}/kernel/setup.sh" -o /tmp/ksu_setup.sh && head -n 1 /tmp/ksu_setup.sh | grep -q '^#!/'; then
-                break
-              fi
-              echo "BakaSU setup.sh fetch attempt $attempt failed, retrying..."
-              sleep 5
-            done
-            head -n 1 /tmp/ksu_setup.sh | grep -q '^#!/'
-            bash /tmp/ksu_setup.sh "$KSU_PIN"
-            rm -f /tmp/ksu_setup.sh
-            [ "$(git -C KernelSU rev-parse HEAD)" = "$KSU_PIN" ]
-            patch -p1 --fuzz=3 < ../susfs_src/Patches/Patch/susfs_patch_to_4.9.patch || true
-          )
-          python3 patch_hyperion.py kernel
-          (
-            cd kernel
-            bash ../susfs_src/Patches/susfs_inline_hook_patches.sh
-            grep -E '^#define SUSFS_VERSION ' include/linux/susfs.h
-          )
-
-      - name: Integrate NoMount
-        run: |
-          (
-            cd kernel
-            for attempt in 1 2 3 4 5; do
-              if curl -fsSL --retry 3 --retry-delay 3 "https://raw.githubusercontent.com/maxsteeel/nomount/master/kernel/setup.sh" -o /tmp/nomount_setup.sh && head -n 1 /tmp/nomount_setup.sh | grep -q '^#!/'; then
-                break
-              fi
-              echo "NoMount setup.sh fetch attempt $attempt failed, retrying..."
-              sleep 5
-            done
-            head -n 1 /tmp/nomount_setup.sh | grep -q '^#!/'
-            bash /tmp/nomount_setup.sh master
-            rm -f /tmp/nomount_setup.sh
-          )
+            https://github.com/ayankarmakar913/hyperion_kernel_xiaomi_onclite.git kernel
 
       - name: Apply overclock patches
         run: |
@@ -98,8 +50,6 @@ jobs:
           esac
           python3 apply_oc.py kernel --level "$OC_LVL"
           python3 patch_oc_tier2.py kernel --level "${{ matrix.profile }}"
-          python3 patch_vortex_tier3.py kernel
-          python3 patch_perf_batch.py kernel
 
       - name: Fetch AOSP Clang r563880c
         run: |
