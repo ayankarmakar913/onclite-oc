@@ -960,8 +960,7 @@ def main() -> None:
         print(m)
     for m in patch_sound_control(args.kernel):
         print(m)
-    for m in patch_fs_vmalloc(args.kernel):
-        print(m)
+    # Note: LineageOS 20 uses 3-arg __vmalloc; do not strip PAGE_KERNEL here.
     for m in patch_vm_defaults(args.kernel):
         print(m)
 
