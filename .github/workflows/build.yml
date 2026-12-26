@@ -226,7 +226,6 @@ jobs:
           # Disable CPUfreq switch profiler & sched debug overhead + performance batch flags
           kernel/scripts/config --file kernel/out/.config \
             -e CONFIG_WQ_POWER_EFFICIENT_DEFAULT \
-            -d CONFIG_FTRACE -d CONFIG_PROFILING \
             -d CONFIG_CPU_FREQ_STAT_DETAILS -d CONFIG_SCHED_DEBUG
 
           make -C kernel O=out ARCH=arm64 $LLVM_TOOLS DTC_EXT=/usr/bin/dtc olddefconfig
