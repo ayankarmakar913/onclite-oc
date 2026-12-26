@@ -51,7 +51,16 @@ jobs:
 
           (
             cd kernel
-            curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/${KSU_PIN}/kernel/setup.sh" | bash -s "$KSU_PIN"
+            for attempt in 1 2 3 4 5; do
+              if curl -fsSL --retry 3 --retry-delay 3 "https://raw.githubusercontent.com/Baka-SU/BakaSU/${KSU_PIN}/kernel/setup.sh" -o /tmp/ksu_setup.sh && head -n 1 /tmp/ksu_setup.sh | grep -q '^#!/'; then
+                break
+              fi
+              echo "BakaSU setup.sh fetch attempt $attempt failed, retrying..."
+              sleep 5
+            done
+            head -n 1 /tmp/ksu_setup.sh | grep -q '^#!/'
+            bash /tmp/ksu_setup.sh "$KSU_PIN"
+            rm -f /tmp/ksu_setup.sh
             [ "$(git -C KernelSU rev-parse HEAD)" = "$KSU_PIN" ]
             patch -p1 --fuzz=3 < ../susfs_src/Patches/Patch/susfs_patch_to_4.9.patch || true
           )
@@ -73,6 +82,7 @@ jobs:
           esac
           python3 apply_oc.py kernel --level "$OC_LVL"
           python3 patch_oc_tier2.py kernel --level "${{ matrix.profile }}"
+          python3 patch_vm_defaults.py kernel
 
       - name: Fetch AOSP Clang r563880c
         run: |
@@ -154,9 +164,22 @@ jobs:
             -e CONFIG_IP_SET -e CONFIG_IP_SET_HASH_IP -e CONFIG_IP_SET_HASH_NET -e CONFIG_NETFILTER_XT_SET \
             -e CONFIG_NETFILTER_NETLINK_QUEUE -e CONFIG_NETFILTER_NETLINK_LOG -e CONFIG_NETFILTER_XT_TARGET_NFLOG
 
-          # Disable CPUfreq switch profiler & sched debug overhead
+          # CPU governors: schedutil default + interactive enabled
           kernel/scripts/config --file kernel/out/.config \
-            -d CONFIG_CPU_FREQ_STAT_DETAILS -d CONFIG_SCHED_DEBUG
+            -d CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE \
+            -d CONFIG_CPU_FREQ_DEFAULT_GOV_POWERSAVE \
+            -d CONFIG_CPU_FREQ_DEFAULT_GOV_USERSPACE \
+            -d CONFIG_CPU_FREQ_DEFAULT_GOV_ONDEMAND \
+            -d CONFIG_CPU_FREQ_DEFAULT_GOV_CONSERVATIVE \
+            -d CONFIG_CPU_FREQ_DEFAULT_GOV_INTERACTIVE \
+            -e CONFIG_CPU_FREQ_GOV_SCHEDUTIL \
+            -e CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL \
+            -e CONFIG_CPU_FREQ_GOV_INTERACTIVE
+
+          # Debug trim & overhead reduction
+          kernel/scripts/config --file kernel/out/.config \
+            -d CONFIG_DEBUG_INFO -d CONFIG_SCHEDSTATS -d CONFIG_IPC_LOGGING \
+            -d CONFIG_CPU_FREQ_STAT_DETAILS -d CONFIG_PRINTK_TIME -d CONFIG_SCHED_DEBUG
 
           make -C kernel O=out ARCH=arm64 $LLVM_TOOLS DTC_EXT=/usr/bin/dtc olddefconfig
           make -C kernel O=out ARCH=arm64 $LLVM_TOOLS DTC_EXT=/usr/bin/dtc -j"$(nproc)" Image.gz-dtb
