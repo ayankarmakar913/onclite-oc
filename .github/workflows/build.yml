@@ -118,6 +118,7 @@ jobs:
           python3 apply_oc.py kernel --level "$OC_LVL"
           python3 patch_oc_tier2.py kernel --level "${{ matrix.profile }}"
           python3 patch_vortex_tier3.py kernel
+          python3 patch_perf_batch.py kernel
 
       - name: Fetch AOSP Clang r563880c
         run: |
@@ -222,8 +223,10 @@ jobs:
             -e CONFIG_KCAL_CTRL -e CONFIG_HFS_FS -e CONFIG_HFSPLUS_FS -e CONFIG_BTRFS_FS \
             -d CONFIG_DEBUG_INFO -d CONFIG_SCHEDSTATS -d CONFIG_IPC_LOGGING -d CONFIG_PRINTK_TIME
 
-          # Disable CPUfreq switch profiler & sched debug overhead
+          # Disable CPUfreq switch profiler & sched debug overhead + performance batch flags
           kernel/scripts/config --file kernel/out/.config \
+            -e CONFIG_WQ_POWER_EFFICIENT_DEFAULT \
+            -d CONFIG_FTRACE -d CONFIG_PROFILING \
             -d CONFIG_CPU_FREQ_STAT_DETAILS -d CONFIG_SCHED_DEBUG
 
           make -C kernel O=out ARCH=arm64 $LLVM_TOOLS DTC_EXT=/usr/bin/dtc olddefconfig
