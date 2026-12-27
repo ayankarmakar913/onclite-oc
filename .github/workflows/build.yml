@@ -92,7 +92,7 @@ jobs:
             max)   LBL="CPU 1.8 GHz | GPU 840 MHz | Thermal/Silicon-Lottery" ;;
             ultra) LBL="CPU 1.8 GHz | GPU 850 MHz | Experimental / Golden-Chip" ;;
           esac
-          sed -i "s|^kernel\.string=.*|kernel.string=Vortex Kernel by ayankarmakar913 (${LBL})|" anykernel.sh
+          sed -i "s#^kernel\.string=.*#kernel.string=Vortex Kernel by ayankarmakar913 (${LBL})#" anykernel.sh
           grep '^kernel\.string=' anykernel.sh
       - name: Fetch AOSP Clang r563880c
         run: |
