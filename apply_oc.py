@@ -1,35 +1,33 @@
 #!/usr/bin/env python3
 """
-onclite (Xiaomi Redmi 7 / Redmi Y3, SDM632) CPU/GPU overclock patcher.
+Vortex Kernel (Xiaomi Redmi 7 / Y3, SDM632 / onclite) GPU-only overclock patcher.
 
-Target kernel: Qualcomm CAF msm-4.9 tree used by LineageOS / MIUI.
+CPU (ALL 4 profiles — NO CPU overclock):
+  Both Cluster 0 (apcs_c0_pll) and Cluster 1 (apcs_c1_pll) are capped at
+  1804.8 MHz (1804800 kHz, L = 0x5e). On SDM632 hardware, both CPU clusters are
+  hard-clamped below Linux at 1804.8 MHz, so higher entries waste voltage/heat
+  for 0% extra performance. CPR4 voltage corners in sdm632-regulator.dtsi are
+  left completely untouched.
+
+GPU (Adreno 506, stock = 725 MHz, GPLL3 VCO = 1.0–2.0 GHz untouched,
+divide-by-2 via gfx3d_clk_src, all OC steps mapped to corner 7):
+  safe  : 800 MHz (gpll3 = 1600000000) — +10.3% over stock, recommended safe daily OC
+  high  : 825 MHz (gpll3 = 1650000000) — +13.8% over stock, recommended max daily OC
+  max   : 840 MHz (gpll3 = 1680000000) — +15.9% over stock, thermal/silicon-lottery sensitive
+  ultra : 850 MHz (gpll3 = 1700000000) — +17.2% over stock, experimental / golden-chip only
+          (silent pixel corruption started at 854–855 MHz on test unit at corner 7 voltage)
+
+Note: The GPU LDO override in sdm632-regulator.dtsi is inactive when the
+LDO-mode fuse is disabled (BHS mode uses pm8953_s2_level), so
+sdm632-regulator.dtsi is intentionally left untouched.
+
 Files touched:
-  arch/arm64/boot/dts/qcom/sdm632.dtsi
-  arch/arm64/boot/dts/qcom/sdm632-regulator.dtsi
-  drivers/clk/msm/clock-gcc-8953.c
-
-Levels:
-  safe   CPU big 2.016 GHz (CPR corner 7 as shipped), GPU 725 MHz
-         (SDM632 TURBO LDO table, already in the kernel). Stock voltages.
-  high   CPU big 2.208 GHz (APCS PLL max_rate, CPR 7 -> 9 corners,
-         ceiling 1.065 V), GPU 800 MHz (new GPLL3 1.60 GHz entry).
-  max    same CPU as high but the two new CPR corners use 1.10 V,
-         GPU 825 MHz (GPLL3 1.65 GHz) and the GPU LDO TURBO ceiling is
-         lifted 750 -> 800 mV.
-
-Legacy names: mild = safe, extreme = high, extreme-v = max.
-
-Why 2.208 GHz and not more: apcs_hf_pll.max_rate is 2208000000 in
-clock-cpu-8953.c, so cpufreq rejects anything above it.
-Why 825 MHz and not more: GPLL3's VCO table is 1.0-2.0 GHz and the gfx LDO
-only exposes TURBO (corner 7) as the top rail, so 1.65 GHz / 825 MHz is the
-last stop before having to rewrite the LDO driver.
-
-The patcher keeps a backup in <kernel>/.oc-backup/<timestamp>/ and records
-the applied profile in <kernel>/.oc-state.json. Re-running with another
-profile restores the backup first. Use --restore to roll back.
-
-This tool edits source only. It does not flash anything.
+  drivers/clk/msm/clock-cpu-sdm632.c   (cap apcs_c0_pll & apcs_c1_pll at 1804.8 MHz)
+  drivers/clk/msm/clock-gcc-8953.c     (append profile steps to ftbl_gfx3d_clk_src_sdm632)
+  arch/arm64/boot/dts/qcom/sdm632.dtsi (cap CPU tables at 1804.8 MHz; extend gfxfreq-corner & gpu-pwrlevels)
+  drivers/gpu/msm/kgsl_pwrctrl.h       (raise KGSL_MAX_PWRLEVELS 10 -> 16)
+  include/linux/msm_adreno_devfreq.h   (raise MSM_ADRENO_MAX_PWRLEVELS 10 -> 16)
+  anykernel.sh                         (set exact per-profile kernel.string)
 """
 
 from __future__ import annotations
@@ -37,37 +35,56 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import shutil
 import sys
-import time
 from pathlib import Path
 
 DTS = "arch/arm64/boot/dts/qcom/sdm632.dtsi"
-REG = "arch/arm64/boot/dts/qcom/sdm632-regulator.dtsi"
-CLK = "drivers/clk/msm/clock-gcc-8953.c"
+CLK_GCC = "drivers/clk/msm/clock-gcc-8953.c"
+CLK_CPU = "drivers/clk/msm/clock-cpu-sdm632.c"
+KGSL_HDR = "drivers/gpu/msm/kgsl_pwrctrl.h"
+DEVFREQ_HDR = "include/linux/msm_adreno_devfreq.h"
+ANYKERNEL = "anykernel.sh"
 STATE = ".oc-state.json"
 
-C1_TABLES = (
-    "qcom,speed0-bin-v0-c1",
-    "qcom,speed2-bin-v0-c1",
-    "qcom,speed6-bin-v0-c1",
-)
+CPU_CAP_HZ = 1804800000
+CPU_CAP_KHZ = 1804800
 
-# GPU clock table rows: (freq, GPLL3 rate). Both sit inside the alpha PLL's
-# 1.0-2.0 GHz VCO window, so they only need a table entry, not a new PLL
-# configuration.
-GPU_ENTRIES = (
-    (800000000, 1600000000),
-    (825000000, 1650000000),
-)
-
-LEVELS = {
-    "safe": {"cpu_khz": 2016000, "gpu_mhz": 725, "cpr_ceiling": None, "gfx_ldo_uv": None},
-    "high": {"cpu_khz": 2208000, "gpu_mhz": 800, "cpr_ceiling": 1065000, "gfx_ldo_uv": None},
-    "max": {"cpu_khz": 2208000, "gpu_mhz": 825, "cpr_ceiling": 1100000, "gfx_ldo_uv": 800000},
+PROFILES = {
+    "safe": {
+        "gpu_mhz": 800,
+        "steps": [
+            (800000000, 1600000000),
+        ],
+        "label": "CPU 1.8 GHz | GPU 800 MHz | Safe Daily OC",
+    },
+    "high": {
+        "gpu_mhz": 825,
+        "steps": [
+            (800000000, 1600000000),
+            (825000000, 1650000000),
+        ],
+        "label": "CPU 1.8 GHz | GPU 825 MHz | Max Daily OC",
+    },
+    "max": {
+        "gpu_mhz": 840,
+        "steps": [
+            (800000000, 1600000000),
+            (825000000, 1650000000),
+            (840000000, 1680000000),
+        ],
+        "label": "CPU 1.8 GHz | GPU 840 MHz | Thermal/Silicon-Lottery",
+    },
+    "ultra": {
+        "gpu_mhz": 850,
+        "steps": [
+            (800000000, 1600000000),
+            (825000000, 1650000000),
+            (840000000, 1680000000),
+            (850000000, 1700000000),
+        ],
+        "label": "CPU 1.8 GHz | GPU 850 MHz | Experimental / Golden-Chip",
+    },
 }
-
-ALIASES = {"mild": "safe", "extreme": "high", "extreme-v": "max"}
 
 
 class PatchError(RuntimeError):
@@ -79,493 +96,242 @@ def fail(msg: str) -> None:
 
 
 def read(root: Path, rel: str) -> str:
-    path = root / rel
-    if not path.is_file():
+    p = root / rel
+    if not p.is_file():
         fail(f"missing file: {rel}")
-    return path.read_text(encoding="utf-8")
+    return p.read_text(encoding="utf-8")
 
 
 def write(root: Path, rel: str, text: str) -> None:
     (root / rel).write_text(text, encoding="utf-8")
 
 
-def prop_pattern(name: str) -> re.Pattern:
-    # Matches: name = <..>, <..>, <..>;
-    return re.compile(
-        rf"({re.escape(name)}\s*=\s*)((?:<[^>]*>\s*,?\s*)+);",
-        re.S,
+def cap_cpu_clock_driver(root: Path) -> None:
+    s = read(root, CLK_CPU)
+    # Cap both apcs_c0_pll and apcs_c1_pll .max_rate and VDD_MX_FMAX_MAP2 at 1804.8 MHz
+    s_new, n1 = re.subn(
+        r"(\.max_rate\s*=\s*)2016000000UL",
+        r"\g<1>1804800000UL",
+        s,
     )
+    s_new, n2 = re.subn(
+        r"(VDD_MX_FMAX_MAP2\(\s*MIN\s*,\s*1200000000UL\s*,\s*LOWER\s*,\s*)2016000000UL(\s*\))",
+        r"\g<1>1804800000UL\g<2>",
+        s_new,
+    )
+    if n1 == 0 and "1804800000UL" not in s:
+        fail(f"could not find .max_rate = 2016000000UL in {CLK_CPU}")
+    if n2 == 0 and "VDD_MX_FMAX_MAP2(MIN, 1200000000UL, LOWER, 1804800000UL)" not in s_new:
+        fail(f"could not find VDD_MX_FMAX_MAP2 ceiling in {CLK_CPU}")
+    write(root, CLK_CPU, s_new)
+    print(f"[oc] {CLK_CPU}: capped apcs_c0_pll & apcs_c1_pll at 1804.8 MHz (max_rate={n1}, fmax={n2})")
 
 
-def add_pairs(text: str, name: str, pairs: list[tuple[int, int]]) -> tuple[str, list]:
-    match = prop_pattern(name).search(text)
-    if not match:
-        fail(f"property not found: {name}")
-    body = match.group(2)
-    found = {(int(a), int(b)) for a, b in re.findall(r"<\s*(\d+)\s+(\d+)\s*>", body)}
-    added = [p for p in pairs if p not in found]
-    if not added:
-        return text, []
-    body_new = body.rstrip()
-    if not body_new.endswith(","):
-        body_new += ","
-    body_new += " " + ", ".join(f"<{a} {b}>" for a, b in added)
-    return text[: match.start(2)] + body_new + text[match.end(2) :], added
-
-
-def add_values(text: str, name: str, values: list[int]) -> tuple[str, list]:
-    match = prop_pattern(name).search(text)
-    if not match:
-        fail(f"property not found: {name}")
-    body = match.group(2)
-    found = {int(v) for v in re.findall(r"<\s*(\d+)\s*>", body)}
-    added = [v for v in values if v not in found]
-    if not added:
-        return text, []
-    body_new = body.rstrip()
-    if not body_new.endswith(","):
-        body_new += ","
-    body_new += " " + ", ".join(f"<{v}>" for v in added)
-    return text[: match.start(2)] + body_new + text[match.end(2) :], added
-
-
-def append_array(text: str, name: str, values: list[int]) -> tuple[str, list]:
-    match = prop_pattern(name).search(text)
-    if not match:
-        fail(f"property not found: {name}")
-    body = match.group(2)
-    inner = re.search(r"<([^>]*)>", body, re.S)
-    if not inner:
-        fail(f"malformed array: {name}")
-    old = inner.group(1).rstrip()
-    new = old + " " + " ".join(str(v) for v in values)
-    body_new = body[: inner.start(1)] + new + body[inner.end(1) :]
-    return text[: match.start(2)] + body_new + text[match.end(2) :], values
-
-
-def replace_inner(text: str, name: str, new_inner: str) -> str:
-    match = prop_pattern(name).search(text)
-    if not match:
-        fail(f"property not found: {name}")
-    body = match.group(2)
-    inner = re.search(r"<([^>]*)>", body, re.S)
-    if not inner:
-        fail(f"malformed array: {name}")
-    body_new = body[: inner.start(1)] + new_inner + body[inner.end(1) :]
-    return text[: match.start(2)] + body_new + text[match.end(2) :]
-
-
-def replace_scalar(text: str, name: str, old: str, new: str) -> str:
-    pattern = re.compile(rf"({re.escape(name)}\s*=\s*<){re.escape(old)}(>;)")
-    if not pattern.search(text):
-        fail(f"scalar not found: {name} = <{old}>")
-    return pattern.sub(rf"\g<1>{new}\g<2>", text, count=1)
-
-
-def set_last_values(text: str, name: str, values: list[int]) -> str:
-    match = prop_pattern(name).search(text)
-    if not match:
-        fail(f"property not found: {name}")
-    body = match.group(2)
-    inner = re.search(r"<([^>]*)>", body, re.S)
-    if not inner:
-        fail(f"malformed array: {name}")
-    parts = inner.group(1).split()
-    if len(parts) < len(values):
-        fail(f"array too short: {name}")
-    parts[-len(values) :] = [str(v) for v in values]
-    body_new = body[: inner.start(1)] + " ".join(parts) + body[inner.end(1) :]
-    return text[: match.start(2)] + body_new + text[match.end(2) :]
-
-
-def node_block(text: str, label: str) -> tuple[int, int]:
-    start = text.find(label)
-    if start < 0:
-        fail(f"node not found: {label}")
-    brace = text.find("{", start)
-    if brace < 0:
-        fail(f"node has no body: {label}")
-    depth = 0
-    for i in range(brace, len(text)):
-        if text[i] == "{":
-            depth += 1
-        elif text[i] == "}":
-            depth -= 1
-            if depth == 0:
-                return start, i + 1
-    fail(f"unbalanced braces in node: {label}")
-
-
-# --------------------------------------------------------------------------
-# CPU
-# --------------------------------------------------------------------------
-
-
-def patch_cpu(text: str, cpu_khz: int) -> tuple[str, list[str]]:
-    changes: list[str] = []
-    pairs = [(2016000000, 7)]
-    if cpu_khz >= 2208000:
-        pairs += [(2150400000, 8), (2208000000, 9)]
-
-    for prop in C1_TABLES:
-        text, added = add_pairs(text, prop, pairs)
-        if added:
-            changes.append(f"{prop}: +{added}")
-
-    if cpu_khz >= 2208000:
-        text, added = add_values(text, "qcom,cpufreq-table-4", [2150400, 2208000])
-        if added:
-            changes.append(f"qcom,cpufreq-table-4: +{added}")
-
-    return text, changes
-
-
-def patch_cpr(text: str, cpu_khz: int, ceiling_uv: int | None) -> tuple[str, list[str]]:
-    if cpu_khz < 2208000:
-        return text, []
-
-    start, end = node_block(text, "apc1_perfcl_vreg")
-    block = text[start:end]
-    changes: list[str] = []
-
-    block = replace_scalar(block, "regulator-max-microvolt", "7", "9")
-    block = replace_scalar(block, "qcom,cpr-corners", "7", "9")
-    block = replace_inner(block, "qcom,cpr-corner-fmax-map", "1 3 4 9")
-
-    for name, values in (
-        ("qcom,cpr-voltage-ceiling", [1065000, 1065000]),
-        ("qcom,cpr-voltage-floor", [500000, 500000]),
-        ("qcom,cpr-floor-to-ceiling-max-range", [50000, 50000]),
-        ("qcom,mem-acc-voltage", [3, 3]),
-        ("qcom,corner-frequencies", [2150400000, 2208000000]),
+def cap_cpu_dts_tables(dts: str) -> str:
+    # Remove any entry > 1804800000 from qcom,speed{0,2,6}-bin-v0-c{0,1}
+    for tbl in (
+        "qcom,speed0-bin-v0-c0",
+        "qcom,speed0-bin-v0-c1",
+        "qcom,speed2-bin-v0-c0",
+        "qcom,speed2-bin-v0-c1",
+        "qcom,speed6-bin-v0-c0",
+        "qcom,speed6-bin-v0-c1",
     ):
-        block, _ = append_array(block, name, values)
-
-    if ceiling_uv and ceiling_uv > 1065000:
-        block = set_last_values(block, "qcom,cpr-voltage-ceiling", [ceiling_uv, ceiling_uv])
-
-    top = f", ceiling {ceiling_uv // 1000} mV" if ceiling_uv else ""
-    changes.append(f"apc1_perfcl_vreg: 7 -> 9 corners{top}")
-    return text[:start] + block + text[end:], changes
-
-
-# --------------------------------------------------------------------------
-# GPU
-# --------------------------------------------------------------------------
-
-
-def patch_gfx_clock(text: str, gpu_mhz: int) -> tuple[str, list[str]]:
-    """Point gfx3d_clk_src at the SDM632 table and add the OC rows."""
-    if "ftbl_gfx3d_clk_src_sdm632" not in text:
-        fail("clock-gcc-8953.c has no ftbl_gfx3d_clk_src_sdm632 table")
-
-    changes: list[str] = []
-    old = ".freq_tbl = ftbl_gfx3d_clk_src,"
-    new = ".freq_tbl = ftbl_gfx3d_clk_src_sdm632,"
-    if new not in text:
-        if text.count(old) != 1:
-            fail(f"expected exactly one '{old}', found {text.count(old)}")
-        text = text.replace(old, new, 1)
-        changes.append("gfx3d_clk_src -> SDM632 table")
-
-    anchor = "static struct clk_freq_tbl ftbl_gfx3d_clk_src_sdm632[] = {"
-    start = text.find(anchor)
-    if start < 0:
-        fail("gfx3d SDM632 table header not found")
-    stop = text.find("\tF_END", start)
-    if stop < 0:
-        fail("gfx3d SDM632 table has no F_END")
-    block = text[start:stop]
-
-    rows = []
-    for freq, src in GPU_ENTRIES:
-        if freq > gpu_mhz * 1000000:
+        pat = re.compile(rf"({re.escape(tbl)}\s*=\s*)(.*?)(;)", re.DOTALL)
+        m = pat.search(dts)
+        if not m:
             continue
-        if re.search(rf"F_MM\(\s*{freq}\s*,", block):
+        body = m.group(2)
+        rows = re.findall(r"<\s*(\d+)\s+(\d+)\s*>", body)
+        kept = [(int(f), int(c)) for f, c in rows if int(f) <= CPU_CAP_HZ]
+        if len(kept) != len(rows):
+            formatted = "\n" + ",\n".join(f"\t\t< {f:10d} {c}>" for f, c in kept)
+            dts = dts[: m.start()] + m.group(1) + formatted + m.group(3) + dts[m.end() :]
+            print(f"[oc] {DTS}: capped {tbl} at {CPU_CAP_HZ} Hz ({len(rows)} -> {len(kept)} entries)")
+
+    # Remove any entry > 1804800 from qcom,cpufreq-table-0 and qcom,cpufreq-table-4
+    for tbl in ("qcom,cpufreq-table-0", "qcom,cpufreq-table-4"):
+        pat = re.compile(rf"({re.escape(tbl)}\s*=\s*)(.*?)(;)", re.DOTALL)
+        m = pat.search(dts)
+        if not m:
             continue
-        rows.append(f"\tF_MM( {freq},    {src},               gpll3,    1,    0,     0),\n")
-    if rows:
-        text = text[:stop] + "".join(rows) + text[stop:]
-        added = ", ".join(f"{freq // 1000000} MHz" for freq, _ in GPU_ENTRIES
-                          if freq <= gpu_mhz * 1000000)
-        changes.append(f"gfx3d table: +{added}")
-    return text, changes
+        body = m.group(2)
+        freqs = [int(x) for x in re.findall(r"<\s*(\d+)\s*>", body)]
+        kept = [f for f in freqs if f <= CPU_CAP_KHZ]
+        if len(kept) != len(freqs):
+            formatted = "\n" + ",\n".join(f"\t\t\t< {f:7d} >" for f in kept)
+            dts = dts[: m.start()] + m.group(1) + formatted + m.group(3) + dts[m.end() :]
+            print(f"[oc] {DTS}: capped {tbl} at {CPU_CAP_KHZ} kHz ({len(freqs)} -> {len(kept)} entries)")
+
+    return dts
 
 
-def patch_gfx_corner(text: str, gpu_mhz: int) -> tuple[str, list[str]]:
-    """Map the new GPU steps to the TURBO LDO corner (7) in gfxfreq-corner."""
-    pattern = re.compile(r"<\s*725000000\s+7\s*>\s*;")
-    match = pattern.search(text)
-    if not match:
-        fail("qcom,gfxfreq-corner has no '< 725000000 7 >' entry")
-
-    wanted = [freq for freq, _ in GPU_ENTRIES if freq <= gpu_mhz * 1000000]
-    tail = text[match.end() : match.end() + 300]
-    rows = [freq for freq in wanted if str(freq) not in tail]
-    if not rows:
-        return text, []
-
-    replacement = (
-        "< 725000000   7 >,  /* Turbo */\n"
-        + "".join(f"\t\t < {freq}   7 >,\n" for freq in rows[:-1])
-        + f"\t\t < {rows[-1]}   7 >;"
+def patch_gpu_clock_table(root: Path, steps: list[tuple[int, int]]) -> None:
+    s = read(root, CLK_GCC)
+    pat = re.compile(
+        r"(static\s+struct\s+clk_freq_tbl\s+ftbl_gfx3d_clk_src_sdm632\[\]\s*=\s*\{)(.*?)(F_END\s*\};)",
+        re.DOTALL,
     )
-    new = text[: match.start()] + replacement + text[match.end() :]
-    return new, ["gfxfreq-corner: +" + ", ".join(f"{f // 1000000} MHz" for f in rows)]
+    m = pat.search(s)
+    if not m:
+        fail(f"ftbl_gfx3d_clk_src_sdm632 not found in {CLK_GCC}")
 
-
-def patch_pwrlevels(text: str, gpu_mhz: int) -> tuple[str, list[str]]:
-    """Insert a new top GPU power level and shift the rest down by one."""
-    if gpu_mhz <= 725:
-        return text, []
-
-    start, end = node_block(text, "qcom,gpu-pwrlevels {")
-    block = text[start:end]
-    if f"qcom,gpu-freq = <{gpu_mhz * 1000000}>;" in block:
-        return text, []
-
-    marker = 'compatible = "qcom,gpu-pwrlevels";'
-    pos = block.find(marker)
-    if pos < 0:
-        fail("gpu-pwrlevels has no compatible line")
-
-    # Raise every existing index by one first, then drop the new node in at 0.
-    # Both patterns are monotonic so there is no collision.
-    block = re.sub(
-        r"qcom,gpu-pwrlevel@(\d+)",
-        lambda m: f"qcom,gpu-pwrlevel@{int(m.group(1)) + 1}",
-        block,
+    body = m.group(2)
+    # Remove any previously added OC rows (> 725 MHz) so re-runs stay clean
+    body = re.sub(
+        r"^[ \t]*F_MM\(\s*(?:800|825|840|850)000000\b.*?\n",
+        "",
+        body,
+        flags=re.MULTILINE,
     )
-    block = re.sub(
-        r"reg = <(\d+)>;",
-        lambda m: f"reg = <{int(m.group(1)) + 1}>;",
-        block,
+    # Append ONLY the exact profile steps (no freq > target exposed)
+    extra = "".join(
+        f"\tF_MM( {freq:9d},    {gpll3:10d},               gpll3,    1,    0,     0),\n"
+        for freq, gpll3 in steps
     )
+    body = body.rstrip() + "\n" + extra + "\n\t"
+    s_new = s[: m.start()] + m.group(1) + body + m.group(3) + s[m.end() :]
 
-    node = (
-        f"\n\t\t/* TURBO LDO OC */\n"
-        f"\t\tqcom,gpu-pwrlevel@0 {{\n"
-        f"\t\t\treg = <0>;\n"
-        f"\t\t\tqcom,gpu-freq = <{gpu_mhz * 1000000}>;\n"
-        f"\t\t\tqcom,bus-freq = <10>;\n"
-        f"\t\t\tqcom,bus-min = <10>;\n"
-        f"\t\t\tqcom,bus-max = <10>;\n"
-        f"\t\t}};\n"
+    # Safety check: verify GPLL3 VCO cap (2000000000) is untouched
+    if "VDD_DIG_FMAX_MAP1(SVS, 2000000000)" not in s_new:
+        fail(f"GPLL3 VCO cap unexpectedly altered in {CLK_GCC}")
+
+    write(root, CLK_GCC, s_new)
+    print(f"[oc] {CLK_GCC}: ftbl_gfx3d_clk_src_sdm632 updated with {[f // 1000000 for f, _ in steps]} MHz")
+
+
+def patch_gpu_dts(dts: str, steps: list[tuple[int, int]]) -> str:
+    # 1. qcom,gfxfreq-corner: strip any > 725 MHz entries, then append exact profile steps at corner 7
+    cpat = re.compile(r"(qcom,gfxfreq-corner\s*=\s*)(.*?)(;)", re.DOTALL)
+    cm = cpat.search(dts)
+    if not cm:
+        fail(f"qcom,gfxfreq-corner not found in {DTS}")
+    rows = [(int(f), int(c)) for f, c in re.findall(r"<\s*(\d+)\s+(\d+)\s*>", cm.group(2))]
+    base_rows = [(f, c) for f, c in rows if f <= 725000000]
+    all_rows = base_rows + [(freq, 7) for freq, _ in steps]
+    c_body = "\n" + ",\n".join(f"\t\t < {f:9d}   {c} >" for f, c in all_rows)
+    dts = dts[: cm.start()] + cm.group(1) + c_body + cm.group(3) + dts[cm.end() :]
+    print(f"[oc] {DTS}: qcom,gfxfreq-corner mapped {[f // 1000000 for f, _ in steps]} MHz -> corner 7")
+
+    # 2. qcom,gpu-pwrlevels: keep all lower stock steps (<= 725 MHz) intact, prepend OC steps (highest at reg=0)
+    ppat = re.compile(
+        r"(qcom,gpu-pwrlevels\s*\{\s*#address-cells\s*=\s*<1>;\s*#size-cells\s*=\s*<0>;\s*compatible\s*=\s*\"qcom,gpu-pwrlevels\";)(.*?)(\n\t\};)",
+        re.DOTALL,
     )
-    block = block[: pos + len(marker)] + node + block[pos + len(marker) :]
+    pm = ppat.search(dts)
+    if not pm:
+        fail(f"qcom,gpu-pwrlevels not found in {DTS}")
 
-    text = text[:start] + block + text[end:]
+    node_pat = re.compile(r"qcom,gpu-pwrlevel@\d+\s*\{(.*?)\n\t\t\};", re.DOTALL)
+    stock_levels = []
+    for nm in node_pat.finditer(pm.group(2)):
+        nb = nm.group(1)
+        fq_m = re.search(r"qcom,gpu-freq\s*=\s*<(\d+)>", nb)
+        bf_m = re.search(r"qcom,bus-freq\s*=\s*<(\d+)>", nb)
+        bn_m = re.search(r"qcom,bus-min\s*=\s*<(\d+)>", nb)
+        bx_m = re.search(r"qcom,bus-max\s*=\s*<(\d+)>", nb)
+        if not (fq_m and bf_m and bn_m and bx_m):
+            continue
+        fq = int(fq_m.group(1))
+        if fq <= 725000000:
+            stock_levels.append((fq, int(bf_m.group(1)), int(bn_m.group(1)), int(bx_m.group(1))))
 
-    # ca-target / initial levels move with the list so boot behaviour stays
-    # identical (320 MHz initial, 400 MHz CA target).
-    text = re.sub(
-        r"(qcom,(?:ca-target|initial)-pwrlevel\s*=\s*<)(\d+)(>;)",
-        lambda m: f"{m.group(1)}{int(m.group(2)) + 1}{m.group(3)}",
-        text,
-        count=2,
+    if not stock_levels or stock_levels[0][0] != 725000000:
+        fail(f"unexpected stock qcom,gpu-pwrlevels top entry: {stock_levels[:2]}")
+
+    oc_levels = [(freq, 10, 10, 10) for freq, _ in reversed(steps)]
+    combined = oc_levels + stock_levels
+
+    blocks = []
+    for idx, (fq, bf, bn, bx) in enumerate(combined):
+        blocks.append(
+            f"\n\t\tqcom,gpu-pwrlevel@{idx} {{\n"
+            f"\t\t\treg = <{idx}>;\n"
+            f"\t\t\tqcom,gpu-freq = <{fq}>;\n"
+            f"\t\t\tqcom,bus-freq = <{bf}>;\n"
+            f"\t\t\tqcom,bus-min = <{bn}>;\n"
+            f"\t\t\tqcom,bus-max = <{bx}>;\n"
+            f"\t\t}};"
+        )
+    dts = dts[: pm.start()] + pm.group(1) + "\n" + "\n".join(blocks) + pm.group(3) + dts[pm.end() :]
+
+    # Keep ca-target-pwrlevel (400 MHz) and initial-pwrlevel (320 MHz) aligned with prepended OC steps
+    shift = len(oc_levels)
+    dts, n_ca = re.subn(r"(qcom,ca-target-pwrlevel\s*=\s*<)\d+(>;)", rf"\g<1>{4 + shift}\g<2>", dts, count=1)
+    dts, n_in = re.subn(r"(qcom,initial-pwrlevel\s*=\s*<)\d+(>;)", rf"\g<1>{5 + shift}\g<2>", dts, count=1)
+    if n_ca != 1 or n_in != 1:
+        fail("could not shift qcom,ca-target-pwrlevel / qcom,initial-pwrlevel")
+
+    print(
+        f"[oc] {DTS}: qcom,gpu-pwrlevels now has {len(combined)} levels "
+        f"(top={combined[0][0] // 1000000} MHz, ca-target=<{4 + shift}>, initial=<{5 + shift}>)"
     )
-    return text, [f"gpu-pwrlevels: +{gpu_mhz} MHz at level 0 (10 levels)"]
+    return dts
 
 
-def patch_gfx_ldo(text: str, ceiling_uv: int | None) -> tuple[str, list[str]]:
-    if not ceiling_uv:
-        return text, []
-    pattern = re.compile(r"(qcom,ldo-voltage-ceiling\s*=\s*<\s*\d+\s+\d+\s+)(\d+)(\s*>;)")
-    match = pattern.search(text)
-    if not match:
-        fail("qcom,ldo-voltage-ceiling not found")
-    old = int(match.group(2))
-    if old >= ceiling_uv:
-        return text, []
-    new = text[: match.start(2)] + str(ceiling_uv) + text[match.end(2) :]
-    return new, [f"gfx LDO TURBO ceiling {old // 1000} -> {ceiling_uv // 1000} mV"]
+def bump_max_pwrlevels(root: Path, new_max: int = 16) -> None:
+    for rel, macro in (
+        (KGSL_HDR, "KGSL_MAX_PWRLEVELS"),
+        (DEVFREQ_HDR, "MSM_ADRENO_MAX_PWRLEVELS"),
+    ):
+        s = read(root, rel)
+        s_new, n = re.subn(rf"(#define\s+{macro}\s+)\d+\b", rf"\g<1>{new_max}", s, count=1)
+        if n != 1:
+            fail(f"could not find {macro} in {rel}")
+        write(root, rel, s_new)
+        print(f"[oc] {rel}: {macro} -> {new_max}")
 
 
-# --------------------------------------------------------------------------
-# validate / state
-# --------------------------------------------------------------------------
+def update_anykernel_string(root: Path, label: str) -> None:
+    ak = root / ANYKERNEL
+    if not ak.is_file():
+        return
+    s = ak.read_text(encoding="utf-8")
+    new_line = f"kernel.string=Vortex Kernel by ayankarmakar913 ({label})"
+    s_new, n = re.subn(r"^kernel\.string=.*$", new_line, s, count=1, flags=re.MULTILINE)
+    if n == 1:
+        ak.write_text(s_new, encoding="utf-8")
+        print(f"[oc] {ANYKERNEL}: {new_line}")
 
 
-def validate(dts: str, reg: str, clk: str, level: dict) -> None:
-    if "ftbl_gfx3d_clk_src_sdm632" not in clk:
-        fail("GPU table selection was not applied")
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("kernel", type=Path)
+    ap.add_argument("--level", choices=sorted(PROFILES.keys()), required=True)
+    args = ap.parse_args()
 
-    gpu_mhz = level["gpu_mhz"]
-    for freq, _ in GPU_ENTRIES:
-        if freq <= gpu_mhz * 1000000 and not re.search(rf"F_MM\(\s*{freq}\s*,", clk):
-            fail(f"GPU {freq // 1000000} MHz row missing from the clock table")
+    root = args.kernel.resolve()
+    prof = PROFILES[args.level]
 
-    start, end = node_block(dts, "qcom,gpu-pwrlevels {")
-    block = dts[start:end]
-    top = re.search(
-        r"qcom,gpu-pwrlevel@0\s*\{\s*reg = <0>;\s*qcom,gpu-freq = <(\d+)>;", block, re.S
-    )
-    if not top:
-        fail("gpu-pwrlevel@0 missing")
-    if int(top.group(1)) != gpu_mhz * 1000000:
-        fail(f"gpu-pwrlevel@0 is {top.group(1)}, expected {gpu_mhz * 1000000}")
-
-    corner = re.search(r"qcom,gfxfreq-corner\s*=(.*?);", dts, re.S)
-    if not corner or f"{gpu_mhz * 1000000}" not in corner.group(1):
-        fail(f"gfxfreq-corner has no {gpu_mhz} MHz entry")
-
-    if level["cpu_khz"] >= 2208000:
-        for prop in C1_TABLES:
-            match = prop_pattern(prop).search(dts)
-            if not match or 2208000000 not in {
-                int(v) for v in re.findall(r"<\s*(\d+)\s+", match.group(2))
-            }:
-                fail(f"{prop} does not contain 2208000000")
-        start, end = node_block(reg, "apc1_perfcl_vreg")
-        block = reg[start:end]
-        if "qcom,cpr-corners = <9>;" not in block:
-            fail("CPR corners were not expanded")
-        ceiling = prop_pattern("qcom,cpr-voltage-ceiling").search(block)
-        if not ceiling or len(re.findall(r"\d+", ceiling.group(2))) != 9:
-            fail("CPR ceiling array is not 9 entries")
-
-
-def profile_key(level: dict) -> dict:
-    return {k: level[k] for k in ("cpu_khz", "gpu_mhz", "cpr_ceiling", "gfx_ldo_uv")}
-
-
-def backup(root: Path) -> Path:
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    dst = root / ".oc-backup" / stamp
-    for rel in (DTS, REG, CLK):
-        src = root / rel
-        if src.is_file():
-            out = dst / rel
-            out.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, out)
-    return dst
-
-
-def restore(root: Path, state: dict) -> None:
-    backup_dir = state.get("backup")
-    if not backup_dir:
-        fail("no backup recorded in .oc-state.json")
-    src_root = root / backup_dir
-    if not src_root.is_dir():
-        fail(f"backup directory missing: {backup_dir}")
-    for rel in (DTS, REG, CLK):
-        src = src_root / rel
-        if src.is_file():
-            shutil.copy2(src, root / rel)
-    (root / STATE).unlink(missing_ok=True)
-    print(f"restored from {backup_dir}")
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Patch onclite msm-4.9 for CPU/GPU overclock")
-    parser.add_argument("kernel_dir", help="path to the kernel source tree")
-    parser.add_argument(
-        "--level",
-        choices=("safe", "high", "max", "mild", "extreme", "extreme-v"),
-        default="safe",
-    )
-    parser.add_argument("--cpu", type=int, choices=(2016, 2208), help="override CPU ceiling (MHz)")
-    parser.add_argument("--gpu", type=int, choices=(725, 800, 825), help="override GPU ceiling (MHz)")
-    parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--restore", action="store_true")
-    parser.add_argument("--force", action="store_true")
-    args = parser.parse_args()
-
-    root = Path(args.kernel_dir).resolve()
-    if not (root / "arch" / "arm64").is_dir():
-        fail(f"not a kernel tree: {root}")
-
-    level_name = ALIASES.get(args.level, args.level)
-    level = dict(LEVELS[level_name])
-    if args.cpu:
-        level["cpu_khz"] = args.cpu * 1000
-        if level["cpu_khz"] < 2208000:
-            level["cpr_ceiling"] = None
-        elif level["cpr_ceiling"] is None:
-            level["cpr_ceiling"] = 1065000
-    if args.gpu:
-        level["gpu_mhz"] = args.gpu
-        if level["gpu_mhz"] < 825:
-            level["gfx_ldo_uv"] = None
-
-    state_path = root / STATE
-    state: dict = {}
-    if state_path.is_file():
-        try:
-            state = json.loads(state_path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            state = {}
-
-    if args.restore:
-        restore(root, state)
-        return 0
-
-    current = state.get("profile") or {}
-    wanted = profile_key(level)
-    if state and current == wanted and not args.force:
-        print(f"already patched: {args.level} (use --force to reapply)")
-        return 0
-    if state:
-        if current == wanted:
-            print(f"re-applying {args.level}, restoring first")
-        else:
-            print(f"switching {state.get('level', '?')} -> {args.level}, restoring first")
-        restore(root, state)
-
+    cap_cpu_clock_driver(root)
     dts = read(root, DTS)
-    reg = read(root, REG)
-    clk = read(root, CLK)
-
-    dts, cpu_changes = patch_cpu(dts, level["cpu_khz"])
-    reg, cpr_changes = patch_cpr(reg, level["cpu_khz"], level["cpr_ceiling"])
-    clk, gfx_clock_changes = patch_gfx_clock(clk, level["gpu_mhz"])
-    dts, corner_changes = patch_gfx_corner(dts, level["gpu_mhz"])
-    dts, pwrlevel_changes = patch_pwrlevels(dts, level["gpu_mhz"])
-    reg, ldo_changes = patch_gfx_ldo(reg, level["gfx_ldo_uv"])
-
-    changes = (
-        cpu_changes
-        + cpr_changes
-        + gfx_clock_changes
-        + corner_changes
-        + pwrlevel_changes
-        + ldo_changes
-    )
-    validate(dts, reg, clk, level)
-
-    if args.dry_run:
-        print(f"dry run: {args.level} (cpu {level['cpu_khz'] // 1000} MHz, gpu {level['gpu_mhz']} MHz)")
-        for change in changes:
-            print(f"  {change}")
-        return 0
-
-    backup_dir = backup(root)
+    dts = cap_cpu_dts_tables(dts)
+    dts = patch_gpu_dts(dts, prof["steps"])
     write(root, DTS, dts)
-    write(root, REG, reg)
-    write(root, CLK, clk)
-    state_path.write_text(
+
+    patch_gpu_clock_table(root, prof["steps"])
+    bump_max_pwrlevels(root, 16)
+    update_anykernel_string(root, prof["label"])
+
+    (root / STATE).write_text(
         json.dumps(
             {
-                "level": args.level,
-                "profile": wanted,
-                "backup": str(backup_dir.relative_to(root)).replace("\\", "/"),
-                "applied": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "profile": args.level,
+                "cpu_max_khz": CPU_CAP_KHZ,
+                "gpu_max_mhz": prof["gpu_mhz"],
+                "gpu_steps": prof["steps"],
             },
             indent=2,
-        ),
+        )
+        + "\n",
         encoding="utf-8",
     )
-
-    print(f"applied: {args.level} (cpu {level['cpu_khz'] // 1000} MHz, gpu {level['gpu_mhz']} MHz)")
-    for change in changes:
-        print(f"  {change}")
-    print(f"backup: {backup_dir}")
-    return 0
+    print(f"[oc] Applied profile '{args.level}' (CPU max 1804.8 MHz | GPU max {prof['gpu_mhz']} MHz)")
 
 
 if __name__ == "__main__":
     try:
-        raise SystemExit(main())
+        main()
     except PatchError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        raise SystemExit(1)
+        print(f"[oc] ERROR: {exc}", file=sys.stderr)
+        sys.exit(1)

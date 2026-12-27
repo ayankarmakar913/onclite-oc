@@ -51,7 +51,13 @@ jobs:
 
           (
             cd kernel
-            curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/${KSU_PIN}/kernel/setup.sh" | bash -s "$KSU_PIN"
+            for attempt in 1 2 3 4 5; do
+              if curl -fsSL --retry 3 --retry-delay 3 "https://raw.githubusercontent.com/Baka-SU/BakaSU/${KSU_PIN}/kernel/setup.sh" -o /tmp/ksu_setup.sh && head -n 1 /tmp/ksu_setup.sh | grep -q '^#!/'; then break; fi
+              sleep 5
+            done
+            head -n 1 /tmp/ksu_setup.sh | grep -q '^#!/'
+            bash /tmp/ksu_setup.sh "$KSU_PIN"
+            rm -f /tmp/ksu_setup.sh
             [ "$(git -C KernelSU rev-parse HEAD)" = "$KSU_PIN" ]
             patch -p1 --fuzz=3 < ../susfs_src/Patches/Patch/susfs_patch_to_4.9.patch || true
           )
@@ -66,22 +72,28 @@ jobs:
         run: |
           (
             cd kernel
-            curl -LSs "https://raw.githubusercontent.com/maxsteeel/nomount/master/kernel/setup.sh" | bash -s master
+            for attempt in 1 2 3 4 5; do
+              if curl -fsSL --retry 3 --retry-delay 3 "https://raw.githubusercontent.com/maxsteeel/nomount/master/kernel/setup.sh" -o /tmp/nm_setup.sh && head -n 1 /tmp/nm_setup.sh | grep -q '^#!/'; then break; fi
+              sleep 5
+            done
+            head -n 1 /tmp/nm_setup.sh | grep -q '^#!/'
+            bash /tmp/nm_setup.sh master
+            rm -f /tmp/nm_setup.sh
           )
 
       - name: Apply overclock patches
         run: |
-          case "${{ matrix.profile }}" in
-            safe)  OC_LVL="safe" ;;
-            high)  OC_LVL="high" ;;
-            max)   OC_LVL="max" ;;
-            ultra) OC_LVL="max" ;;
-            *)     OC_LVL="${{ matrix.profile }}" ;;
-          esac
-          python3 apply_oc.py kernel --level "$OC_LVL"
+          python3 apply_oc.py kernel --level "${{ matrix.profile }}"
           python3 patch_vortex_tier2.py kernel --level "${{ matrix.profile }}"
           python3 patch_vortex_tier3.py kernel
-
+          case "${{ matrix.profile }}" in
+            safe)  LBL="CPU 1.8 GHz | GPU 800 MHz | Safe Daily OC" ;;
+            high)  LBL="CPU 1.8 GHz | GPU 825 MHz | Max Daily OC" ;;
+            max)   LBL="CPU 1.8 GHz | GPU 840 MHz | Thermal/Silicon-Lottery" ;;
+            ultra) LBL="CPU 1.8 GHz | GPU 850 MHz | Experimental / Golden-Chip" ;;
+          esac
+          sed -i "s|^kernel\.string=.*|kernel.string=Vortex Kernel by ayankarmakar913 (${LBL})|" anykernel.sh
+          grep '^kernel\.string=' anykernel.sh
       - name: Fetch AOSP Clang r563880c
         run: |
           mkdir -p tc
